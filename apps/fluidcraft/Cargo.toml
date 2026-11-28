@@ -9,7 +9,7 @@ rust-version.workspace = true
 [dependencies]
 fluidcraft-model.workspace = true
 fluidcraft-ui-egui.workspace = true
-eframe.workspace = true
+eframe = { workspace = true, features = ["wayland", "x11"] }
 egui.workspace = true
 rfd.workspace = true
 

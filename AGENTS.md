@@ -16,7 +16,10 @@ classic educational fluid-power simulators, with a modern egui UI.
 - **Everything is a command.** Circuit edits go through `fluidcraft_model::Command` and
   `Editor`, so undo, files, and later CLI/MCP all share one path.
 - **Layering.** `model` (no GUI, no sim) ← `sim` (no GUI) ← `ui-egui` (no file dialogs,
-  builds for wasm) ← `apps/fluidcraft` (eframe + rfd).
+  builds for wasm) ← `apps/fluidcraft` (desktop: eframe + rfd) and `apps/fluidcraft-web`
+  (browser: eframe web runner, file picker, downloads, local-storage autosave).
+- **Runs in the browser.** Everything below the apps must build for
+  `wasm32-unknown-unknown`: no threads, no `std::fs`, no native-only crates.
 - **Assets.** Symbols are drawn as vectors in `crates/ui-egui/src/symbols.rs`. Any added
   asset is original or openly licensed and gets a row in `ATTRIBUTION.md`.
 - **Colours** come from `Theme` tokens (`crates/ui-egui/src/theme.rs`).
@@ -29,7 +32,12 @@ classic educational fluid-power simulators, with a modern egui UI.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo clippy -p fluidcraft-web --target wasm32-unknown-unknown -- -D warnings
 ```
+
+Web build: `cd apps/fluidcraft-web && ~/.cargo/bin/trunk serve` (Rust Trunk, installed with
+`cargo install trunk --locked`; on this kind of setup another program called `trunk` may
+come first on `PATH`). Output for hosting: `trunk build --release` → `dist/web/`.
 
 ## Observing the reference apps
 `original/` (gitignored, never committed) holds the user's own reference simulator installers.

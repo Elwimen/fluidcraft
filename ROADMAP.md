@@ -16,7 +16,7 @@
 - [ ] Pressure regulator, FRL service unit, time-delay valve, quick-exhaust valve
 - [ ] Displacement-step and state diagram panel
 - [ ] Multi-select, copy/paste, rubber-band selection
-- [ ] Web build (wasm)
+- [x] Web build (wasm, WebGL2) with browser open/save and local autosave
 
 ## M2: electro-pneumatics
 Relay/ladder layer: 24 V supply, switches, relays, solenoid valves, limit switches,

@@ -115,6 +115,20 @@ impl FluidApp {
         format!("{name}{dirty} — FluidCraft")
     }
 
+    /// Changes on every edit, undo, redo or load; hosts use it to autosave.
+    pub fn revision(&self) -> u64 {
+        self.editor.revision
+    }
+
+    /// The circuit as file text, or `None` if it cannot be serialised.
+    pub fn circuit_json(&self) -> Option<String> {
+        self.editor.doc.to_json().ok()
+    }
+
+    pub fn doc_name(&self) -> Option<&str> {
+        self.doc_name.as_deref()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.editor.revision != self.saved_revision
     }

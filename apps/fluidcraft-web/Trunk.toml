@@ -1,0 +1,15 @@
+# Build with: trunk build --release   (from apps/fluidcraft-web)
+# Develop with: trunk serve           (http://127.0.0.1:8782)
+[build]
+target = "index.html"
+dist = "../../dist/web"
+public_url = "./"
+filehash = true
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8782
+
+[watch]
+# Rebuild when the shared crates change, not only this one.
+watch = [".", "../../crates", "../../Cargo.toml"]

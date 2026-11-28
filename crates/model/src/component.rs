@@ -63,6 +63,22 @@ pub struct PortDef {
     pub role: PortRole,
 }
 
+impl PortDef {
+    /// Unit direction a line leaves this port in, before rotation. Ports above or below the
+    /// symbol's centre line face up or down; ports on it (pilots, logic inputs) face sideways;
+    /// a port at the origin (junction) has no preferred direction.
+    pub fn facing(&self) -> Point {
+        let o = self.offset;
+        if o.y != 0.0 {
+            Point::new(0.0, o.y.signum())
+        } else if o.x != 0.0 {
+            Point::new(o.x.signum(), 0.0)
+        } else {
+            Point::default()
+        }
+    }
+}
+
 const fn port(name: &'static str, x: f32, y: f32, role: PortRole) -> PortDef {
     PortDef {
         name,
@@ -399,6 +415,24 @@ mod tests {
         };
         let names: Vec<_> = v.ports().iter().map(|p| p.name).collect();
         assert_eq!(names, ["1", "2", "3", "4", "5", "14", "12"]);
+    }
+
+    #[test]
+    fn working_ports_face_up_or_down_and_pilots_sideways() {
+        let v = ComponentKind::Valve52 {
+            actuation: Actuation::DoublePilot,
+        };
+        let f: Vec<_> = v.ports().iter().map(|p| p.facing()).collect();
+        assert_eq!(f[1], Point::new(0.0, -1.0), "2 faces up");
+        assert_eq!(f[2], Point::new(0.0, 1.0), "3 faces down");
+        assert_eq!(f[5], Point::new(-1.0, 0.0), "14 faces left");
+        let c = ComponentKind::DoubleActingCylinder {
+            bore_mm: 20.0,
+            rod_mm: 8.0,
+            stroke_mm: 100.0,
+            load_kg: 0.5,
+        };
+        assert_eq!(c.ports()[0].facing(), Point::new(0.0, 1.0), "A faces down");
     }
 
     #[test]

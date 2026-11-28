@@ -15,6 +15,18 @@ cargo run -p fluidcraft -- my.fluidcraft.json
 
 Linux needs the usual windowing development packages (Wayland or X11, xkbcommon).
 
+### In the browser
+
+```bash
+rustup target add wasm32-unknown-unknown   # or your distro's wasm package
+cargo install trunk --locked
+cd apps/fluidcraft-web && trunk serve       # http://127.0.0.1:8782
+```
+
+`trunk build --release` writes a static site to `dist/web/` that any web server can host.
+In the browser, Open uses the file picker, Save downloads the circuit, and the current
+circuit is kept in the browser's local storage between visits.
+
 ## Use
 
 - Pick a component in the **Library** and click the sheet to place it (Shift keeps placing).

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <title>FluidCraft</title>
+  <meta name="description" content="Design and simulate pneumatic circuits in your browser. Open source, built in Rust.">
+  <meta name="theme-color" content="#1b1e23">
+  <link data-trunk rel="rust" data-bin="fluidcraft-web" data-wasm-opt="z" />
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1b1e23; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+    #fluidcraft_loading {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      color: #d8dce2; font: 16px system-ui, sans-serif; padding: 16px; text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="fluidcraft_canvas"></canvas>
+  <div id="fluidcraft_loading" role="status">Loading FluidCraft…</div>
+</body>
+</html>

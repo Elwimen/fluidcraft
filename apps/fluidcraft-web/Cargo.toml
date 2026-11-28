@@ -1,0 +1,39 @@
+[package]
+name = "fluidcraft-web"
+description = "FluidCraft in the browser (eframe web runner, WebGL2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fluidcraft-web"
+path = "src/main.rs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fluidcraft-ui-egui.workspace = true
+egui.workspace = true
+eframe.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Storage",
+    "Url",
+    "Window",
+] }
+
+[lints]
+workspace = true

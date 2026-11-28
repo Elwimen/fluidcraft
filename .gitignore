@@ -3,3 +3,5 @@
 /observe/
 /plan/
 *.iso
+/dist
+/.playwright-mcp/

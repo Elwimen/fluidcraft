@@ -440,7 +440,7 @@ impl FluidApp {
                 }
             }
             if self.show_port_numbers && !def.name.is_empty() && pen.zoom >= 0.9 {
-                let dir = def.offset.rotated(c.rotation);
+                let dir = def.facing().rotated(c.rotation);
                 let off = if dir.y.abs() >= dir.x.abs() {
                     vec2(3.0, if dir.y > 0.0 { 1.0 } else { -9.0 })
                 } else {

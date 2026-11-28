@@ -4,21 +4,12 @@ use fluidcraft_model::{Component, Point};
 
 const STUB: f32 = 10.0;
 
-/// Direction a port faces, from its offset (dominant axis), after rotation. Zero for a
-/// port at the component origin (junctions), which can be left in any direction.
+/// Direction a port faces after rotation (see `PortDef::facing`).
 pub fn port_dir(c: &Component, port: usize) -> Point {
     let Some(def) = c.kind.ports().get(port).copied() else {
         return Point::default();
     };
-    let o = def.offset;
-    let d = if o.x == 0.0 && o.y == 0.0 {
-        Point::default()
-    } else if o.y.abs() >= o.x.abs() {
-        Point::new(0.0, o.y.signum())
-    } else {
-        Point::new(o.x.signum(), 0.0)
-    };
-    d.rotated(c.rotation)
+    def.facing().rotated(c.rotation)
 }
 
 fn vertical(d: Point) -> Option<bool> {
