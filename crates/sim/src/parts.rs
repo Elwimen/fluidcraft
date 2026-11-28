@@ -513,7 +513,14 @@ impl Part {
                 load_nm,
             } => {
                 let (a, b) = (port(ports, 0), port(ports, 1));
-                push(edges, Edge::new(a, b, C_MOTOR_LEAK));
+                // Internal leakage: in oil a real motor passes well under 1 l/min at
+                // working pressure, so it gets its own figure (0.15 l/min at 100 bar).
+                let leak = if labels.oil {
+                    crate::flow::oil_conductance(0.15 / 60_000.0, 1.0e7)
+                } else {
+                    C_MOTOR_LEAK
+                };
+                push(edges, Edge::new(a, b, leak));
                 let disp = displacement_cm3 * 1.0e-6 / std::f64::consts::TAU;
                 Part::Motor(Motor {
                     oil: labels.oil,

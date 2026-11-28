@@ -1659,6 +1659,28 @@ fn hydraulic_motor_turns_at_flow_over_displacement() {
 }
 
 #[test]
+fn hydraulic_motor_under_load_keeps_its_volumetric_efficiency() {
+    let mut b = Bench::hydraulic();
+    let unit = b.add(ComponentKind::PowerUnit {
+        flow_l_min: 10.0,
+        max_bar: 100.0,
+    });
+    // 6 Nm on 8 cm³/rev takes about 50 bar.
+    let m = b.add(ComponentKind::AirMotor {
+        displacement_cm3: 8.0,
+        load_nm: 6.0,
+    });
+    b.connect(unit, 0, m, 0);
+    b.connect(m, 1, unit, 1);
+    let mut sim = b.sim();
+    run(&mut sim, 1.5);
+    let PartView::Motor { rpm, .. } = sim.view(m) else {
+        panic!()
+    };
+    assert!(rpm > 1170.0 && rpm < 1270.0, "{rpm} rpm, expected ~1250");
+}
+
+#[test]
 fn accumulator_keeps_the_pressure_up_after_the_pump_stops() {
     let hold = |with_accumulator: bool| {
         let mut b = Bench::hydraulic();

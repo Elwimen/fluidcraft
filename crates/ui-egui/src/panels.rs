@@ -162,6 +162,11 @@ impl FluidApp {
                 ));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("How to").strong());
+                let open_ports = if doc.medium == fluidcraft_model::Medium::Hydraulic {
+                    "Ports without a line drain to the tank (red ring)."
+                } else {
+                    "Ports without a line are open to atmosphere (red ring)."
+                };
                 for tip in [
                     "Drag from one port to another to lay a line.",
                     "Drag a component to move it; R or double-click rotates it.",
@@ -169,7 +174,7 @@ impl FluidApp {
                     "Ctrl+C, Ctrl+V and Ctrl+D copy, paste and duplicate.",
                     "Drag a line segment to move it.",
                     "Scroll to zoom; drag with the middle or right button to pan.",
-                    "Ports without a line are open to atmosphere (red ring).",
+                    open_ports,
                     "F5 starts the simulation; click pushbuttons and levers to operate valves.",
                 ] {
                     ui.label(format!("• {tip}"));
@@ -227,6 +232,7 @@ impl FluidApp {
             marks: &marks,
             relays: &relays,
             solenoids: &solenoids,
+            hydraulic: self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic,
         };
         let changed = egui::ScrollArea::vertical()
             .show(ui, |ui| edit_kind(ui, &mut kind, &cx))
@@ -261,7 +267,8 @@ impl FluidApp {
         ui.heading("Live settings");
         ui.label(egui::RichText::new(name).strong());
         let mut kind = c.kind.clone();
-        if edit_live(ui, &mut kind) && kind != c.kind {
+        let hydraulic = self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic;
+        if edit_live(ui, &mut kind, hydraulic) && kind != c.kind {
             let applied = self.sim.as_mut().is_some_and(|s| s.sim.retune(id, &kind));
             if applied {
                 // Keep the circuit in step with the simulation, as one undo step per drag.
@@ -415,6 +422,8 @@ struct EditContext<'a> {
     relays: &'a [String],
     /// Labels of valve solenoid coils, for solenoid actuator pickers.
     solenoids: &'a [String],
+    /// Oil circuit: open return ports drain to the tank, so they have no fittings.
+    hydraulic: bool,
 }
 
 /// A label field with a picker of known labels next to it.
@@ -597,15 +606,15 @@ fn valve_editor(ui: &mut Ui, v: &mut ValveSpec, cx: &EditContext) -> bool {
             " bar",
         );
     }
-    changed |= exhaust_editor(ui, v);
+    changed |= exhaust_editor(ui, v, cx.hydraulic);
     changed
 }
 
 /// Fittings of the valve's open exhaust ports; also adjustable while simulating.
-fn exhaust_editor(ui: &mut Ui, v: &mut ValveSpec) -> bool {
+fn exhaust_editor(ui: &mut Ui, v: &mut ValveSpec, hydraulic: bool) -> bool {
     let mut changed = false;
     let n = v.exhaust_port_count();
-    if n == 0 {
+    if n == 0 || hydraulic {
         return false;
     }
     ui.add_space(4.0);
@@ -645,7 +654,7 @@ fn exhaust_editor(ui: &mut Ui, v: &mut ValveSpec) -> bool {
 }
 
 /// The settings that can change while the simulation runs. Returns true if any changed.
-fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
+fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
     match kind {
         ComponentKind::AirSupply {
             pressure_bar,
@@ -748,10 +757,7 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
                     " bar",
                 );
             }
-            changed |= exhaust_editor(ui, v);
-            if v.exhaust_port_count() == 0 {
-                ui.label(egui::RichText::new("Nothing to adjust while simulating.").weak());
-            }
+            changed |= exhaust_editor(ui, v, hydraulic);
             changed
         }
         ComponentKind::SingleActingCylinder {

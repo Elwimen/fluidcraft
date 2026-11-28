@@ -793,10 +793,27 @@ fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bo
                 pen.color,
             );
             pen.line((-10.0, 12.0), (-10.0, 18.0));
-            // Relief from P to the tank.
-            pen.line((-10.0, -18.0), (4.0, -18.0));
-            pen.rect((4.0, -22.0), (12.0, -14.0));
-            pen.line((12.0, -18.0), (16.0, -18.0));
+            // Relief from P into the return line: normally closed (offset arrow),
+            // opened by inlet pressure (dashed pilot) against an adjustable spring.
+            // Drawn small to fit the housing, so arrow and spring are drawn by hand.
+            pen.line((-10.0, -16.0), (-4.0, -16.0));
+            pen.rect((-4.0, -21.0), (6.0, -11.0));
+            pen.thin_line((-2.0, -13.5), (2.0, -13.5));
+            pen.triangle((4.5, -13.5), (2.0, -15.0), (2.0, -12.0), true);
+            pen.line((6.0, -16.0), (10.0, -16.0));
+            pen.dot((-10.0, -16.0), 1.0);
+            pen.dot((10.0, -16.0), 1.0);
+            pen.dashed((-7.0, -16.0), (-7.0, -7.0));
+            pen.dashed((-7.0, -7.0), (1.0, -7.0));
+            pen.dashed((1.0, -7.0), (1.0, -11.0));
+            pen.polyline(&[
+                (1.0, -21.0),
+                (-1.5, -21.8),
+                (3.5, -22.6),
+                (-1.5, -23.4),
+                (3.5, -24.2),
+                (1.0, -25.0),
+            ]);
             pen.line((10.0, -30.0), (10.0, 14.0));
             tank_mark(pen, 10.0, 12.0);
             pen.polyline(&[(-15.0, 18.0), (-15.0, 22.0), (-5.0, 22.0), (-5.0, 18.0)]);
@@ -1508,8 +1525,9 @@ fn semi_rotary(pen: &Pen, swing_deg: f64, pos: f32) {
 /// Air motor: circle with inward triangles (reversible), shaft and a turning mark.
 fn air_motor(pen: &Pen, view: PartView) {
     pen.circle((0.0, 0.0), 14.0);
-    pen.triangle((0.0, -8.0), (-4.0, -14.0), (4.0, -14.0), false);
-    pen.triangle((0.0, 8.0), (-4.0, 14.0), (4.0, 14.0), false);
+    // Energy triangles: hollow for air, filled for oil (ISO 1219).
+    pen.triangle((0.0, -8.0), (-4.0, -14.0), (4.0, -14.0), pen.hydraulic);
+    pen.triangle((0.0, 8.0), (-4.0, 14.0), (4.0, 14.0), pen.hydraulic);
     pen.polyline(&[(-20.0, 30.0), (-20.0, 14.0), (-10.0, 10.0)]);
     pen.polyline(&[(20.0, 30.0), (20.0, 14.0), (10.0, 10.0)]);
     pen.line((14.0, -2.0), (24.0, -2.0));
