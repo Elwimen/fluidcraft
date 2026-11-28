@@ -1,0 +1,17 @@
+[package]
+name = "fluidcraft"
+description = "FluidCraft: design and simulate pneumatic circuits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fluidcraft-model.workspace = true
+fluidcraft-ui-egui.workspace = true
+eframe.workspace = true
+egui.workspace = true
+rfd.workspace = true
+
+[lints]
+workspace = true

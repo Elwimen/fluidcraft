@@ -1,0 +1,557 @@
+//! FluidCraft's egui front end: component library, circuit sheet, properties and the live
+//! simulation view. File dialogs are left to the host app through [`FileAction`], so this
+//! crate also builds for the web.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+#![forbid(unsafe_code)]
+
+mod canvas;
+pub mod examples;
+mod panels;
+mod routing;
+mod symbols;
+mod theme;
+mod view;
+
+use egui::{Key, KeyboardShortcut, Modifiers};
+use fluidcraft_model::{Command, ComponentId, ComponentKind, Document, Editor, LineId, Point};
+use fluidcraft_sim::Simulation;
+
+pub use theme::Theme;
+use view::View;
+
+/// Something the host has to do because it owns files and windows.
+#[derive(Debug, PartialEq)]
+pub enum FileAction {
+    Open,
+    /// Save `json`; `ask_path` when the user chose "Save as" or there is no path yet.
+    Save {
+        json: String,
+        ask_path: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    None,
+    Component(ComponentId),
+    Line(LineId),
+}
+
+pub(crate) struct SimState {
+    pub sim: Simulation,
+    pub paused: bool,
+    pub speed: f64,
+}
+
+pub(crate) enum Drag {
+    None,
+    Move {
+        id: ComponentId,
+        grab: Point,
+        to: Point,
+    },
+    Wire {
+        from: fluidcraft_model::PortRef,
+    },
+    Pan,
+}
+
+pub struct FluidApp {
+    pub(crate) editor: Editor,
+    pub(crate) sim: Option<SimState>,
+    pub(crate) view: View,
+    pub(crate) selection: Selection,
+    pub(crate) drag: Drag,
+    pub(crate) placing: Option<ComponentKind>,
+    pub(crate) pressed: Option<ComponentId>,
+    pub(crate) status: String,
+    pub(crate) doc_name: Option<String>,
+    saved_revision: u64,
+    pub(crate) fit_pending: bool,
+    pub(crate) show_port_numbers: bool,
+}
+
+impl Default for FluidApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FluidApp {
+    pub fn new() -> Self {
+        Self {
+            editor: Editor::new(
+                examples::all()
+                    .into_iter()
+                    .next()
+                    .map(|(_, d)| d)
+                    .unwrap_or_default(),
+            ),
+            sim: None,
+            view: View::default(),
+            selection: Selection::None,
+            drag: Drag::None,
+            placing: None,
+            pressed: None,
+            status: "Ready. Pick a component in the library, or press F5 to simulate.".into(),
+            doc_name: None,
+            saved_revision: 0,
+            fit_pending: true,
+            show_port_numbers: true,
+        }
+    }
+
+    /// Window title for the host.
+    pub fn title(&self) -> String {
+        let name = self.doc_name.as_deref().unwrap_or("Untitled");
+        let dirty = if self.is_dirty() { " •" } else { "" };
+        format!("{name}{dirty} — FluidCraft")
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.editor.revision != self.saved_revision
+    }
+
+    /// Load a circuit file's text. On error the current circuit stays open.
+    pub fn open_document(&mut self, text: &str, name: String) -> Result<(), String> {
+        let doc = Document::from_json(text).map_err(|e| e.to_string())?;
+        self.load(doc, Some(name));
+        Ok(())
+    }
+
+    pub(crate) fn load(&mut self, doc: Document, name: Option<String>) {
+        self.stop_simulation();
+        self.editor.replace(doc);
+        self.saved_revision = self.editor.revision;
+        self.selection = Selection::None;
+        self.doc_name = name;
+        self.fit_pending = true;
+        self.status = "Circuit loaded.".into();
+    }
+
+    pub fn mark_saved(&mut self, name: String) {
+        self.saved_revision = self.editor.revision;
+        self.status = format!("Saved {name}.");
+        self.doc_name = Some(name);
+    }
+
+    pub fn set_status(&mut self, s: impl Into<String>) {
+        self.status = s.into();
+    }
+
+    pub(crate) fn run(&mut self, cmd: Command) {
+        if self.sim.is_some() {
+            self.status = "Stop the simulation to edit the circuit.".into();
+            return;
+        }
+        if let Err(e) = self.editor.execute(cmd) {
+            self.status = format!("Not done: {e}.");
+        }
+    }
+
+    pub(crate) fn start_simulation(&mut self) {
+        self.placing = None;
+        self.drag = Drag::None;
+        self.sim = Some(SimState {
+            sim: Simulation::new(&self.editor.doc),
+            paused: false,
+            speed: 1.0,
+        });
+        self.status = "Simulating. Click pushbuttons and levers to operate valves.".into();
+    }
+
+    pub(crate) fn stop_simulation(&mut self) {
+        if self.sim.take().is_some() {
+            self.status = "Simulation stopped.".into();
+        }
+        self.pressed = None;
+    }
+
+    fn save_action(&mut self, ask_path: bool) -> Option<FileAction> {
+        match self.editor.doc.to_json() {
+            Ok(json) => Some(FileAction::Save {
+                json,
+                ask_path: ask_path || self.doc_name.is_none(),
+            }),
+            Err(e) => {
+                self.status = format!("Cannot save: {e}.");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn delete_selection(&mut self) {
+        match self.selection {
+            Selection::Component(id) => self.run(Command::RemoveComponent { id }),
+            Selection::Line(id) => self.run(Command::RemoveLine { id }),
+            Selection::None => return,
+        }
+        if self.sim.is_none() {
+            self.selection = Selection::None;
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) -> Option<FileAction> {
+        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+        let cmd_shift = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
+        let text_focus = ctx.memory(|m| m.focused().is_some());
+        let (save, open) = ctx.input_mut(|i| {
+            let save = if i.consume_shortcut(&cmd_shift(Key::S)) {
+                Some(true)
+            } else if i.consume_shortcut(&cmd(Key::S)) {
+                Some(false)
+            } else {
+                None
+            };
+            (save, i.consume_shortcut(&cmd(Key::O)))
+        });
+        if open {
+            return Some(FileAction::Open);
+        }
+        if let Some(ask) = save {
+            return self.save_action(ask);
+        }
+        let (undo, redo, f5, space, del, rot, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&cmd(Key::Z)),
+                i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y)),
+                i.consume_key(Modifiers::NONE, Key::F5),
+                !text_focus && i.consume_key(Modifiers::NONE, Key::Space),
+                !text_focus
+                    && (i.consume_key(Modifiers::NONE, Key::Delete)
+                        || i.consume_key(Modifiers::NONE, Key::Backspace)),
+                !text_focus && i.consume_key(Modifiers::NONE, Key::R),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
+        if f5 {
+            self.toggle_simulation();
+        }
+        if space && let Some(s) = &mut self.sim {
+            s.paused = !s.paused;
+        }
+        if del {
+            self.delete_selection();
+        }
+        if rot {
+            self.rotate_selection();
+        }
+        if esc {
+            self.placing = None;
+            self.drag = Drag::None;
+            self.selection = Selection::None;
+        }
+        None
+    }
+
+    pub(crate) fn toggle_simulation(&mut self) {
+        if self.sim.is_some() {
+            self.stop_simulation();
+        } else {
+            self.start_simulation();
+        }
+    }
+
+    pub(crate) fn undo(&mut self) {
+        if self.sim.is_some() {
+            return;
+        }
+        if self.editor.undo().is_err() {
+            self.status = "Nothing to undo.".into();
+        }
+        self.selection = Selection::None;
+    }
+
+    pub(crate) fn redo(&mut self) {
+        if self.sim.is_some() {
+            return;
+        }
+        if self.editor.redo().is_err() {
+            self.status = "Nothing to redo.".into();
+        }
+        self.selection = Selection::None;
+    }
+
+    pub(crate) fn rotate_selection(&mut self) {
+        if let Selection::Component(id) = self.selection {
+            self.run(Command::RotateComponent { id });
+        }
+    }
+
+    pub(crate) fn new_circuit(&mut self) {
+        self.load(Document::default(), None);
+        self.status = "New circuit.".into();
+    }
+
+    /// Draw the whole application for one frame.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<FileAction> {
+        let theme = Theme::new(ui.visuals().dark_mode);
+        let ctx = ui.ctx().clone();
+        let mut action = self.shortcuts(&ctx);
+        egui::Panel::top("menu").show(ui, |ui| {
+            if let Some(a) = self.menu_bar(ui) {
+                action = Some(a);
+            }
+        });
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &theme));
+        egui::Panel::left("library")
+            .default_size(220.0)
+            .show(ui, |ui| self.library(ui, &theme));
+        egui::Panel::right("properties")
+            .default_size(250.0)
+            .show(ui, |ui| self.properties(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, &theme));
+        if let Some(s) = &mut self.sim {
+            if !s.paused {
+                let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05) as f64;
+                s.sim.advance(dt * s.speed);
+            }
+            ctx.request_repaint();
+        }
+        action
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<FileAction> {
+        let mut action = None;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("New").clicked() {
+                    self.new_circuit();
+                    ui.close();
+                }
+                if ui.button("Open…  Ctrl+O").clicked() {
+                    action = Some(FileAction::Open);
+                    ui.close();
+                }
+                if ui.button("Save  Ctrl+S").clicked() {
+                    action = self.save_action(false);
+                    ui.close();
+                }
+                if ui.button("Save as…  Ctrl+Shift+S").clicked() {
+                    action = self.save_action(true);
+                    ui.close();
+                }
+                ui.separator();
+                ui.menu_button("Examples", |ui| {
+                    for (name, doc) in examples::all() {
+                        if ui.button(name).clicked() {
+                            self.load(doc, Some(name.to_string()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            ui.menu_button("Edit", |ui| {
+                let editing = self.sim.is_none();
+                if ui
+                    .add_enabled(
+                        editing && self.editor.can_undo(),
+                        egui::Button::new("Undo  Ctrl+Z"),
+                    )
+                    .clicked()
+                {
+                    self.undo();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        editing && self.editor.can_redo(),
+                        egui::Button::new("Redo  Ctrl+Y"),
+                    )
+                    .clicked()
+                {
+                    self.redo();
+                    ui.close();
+                }
+                ui.separator();
+                let has_sel = self.selection != Selection::None;
+                if ui
+                    .add_enabled(editing && has_sel, egui::Button::new("Delete  Del"))
+                    .clicked()
+                {
+                    self.delete_selection();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        editing && matches!(self.selection, Selection::Component(_)),
+                        egui::Button::new("Rotate  R"),
+                    )
+                    .clicked()
+                {
+                    self.rotate_selection();
+                    ui.close();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if ui.button("Fit circuit").clicked() {
+                    self.fit_pending = true;
+                    ui.close();
+                }
+                ui.checkbox(&mut self.show_port_numbers, "Port numbers");
+            });
+            ui.menu_button("Simulation", |ui| {
+                let label = if self.sim.is_some() {
+                    "Stop  F5"
+                } else {
+                    "Start  F5"
+                };
+                if ui.button(label).clicked() {
+                    self.toggle_simulation();
+                    ui.close();
+                }
+            });
+        });
+        action
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let running = self.sim.is_some();
+            if ui
+                .add_enabled(!running, egui::Button::new("▶ Start"))
+                .on_hover_text("Start the simulation (F5)")
+                .clicked()
+            {
+                self.start_simulation();
+            }
+            let paused = self.sim.as_ref().is_some_and(|s| s.paused);
+            if ui
+                .add_enabled(
+                    running,
+                    egui::Button::new(if paused { "▶ Resume" } else { "⏸ Pause" }),
+                )
+                .on_hover_text("Pause or resume (Space)")
+                .clicked()
+                && let Some(s) = &mut self.sim
+            {
+                s.paused = !s.paused;
+            }
+            if ui
+                .add_enabled(running, egui::Button::new("■ Stop"))
+                .on_hover_text("Stop and return to editing (F5)")
+                .clicked()
+            {
+                self.stop_simulation();
+            }
+            if ui
+                .add_enabled(running, egui::Button::new("⟲ Reset"))
+                .on_hover_text("Restart the simulation from rest")
+                .clicked()
+            {
+                self.start_simulation();
+            }
+            if let Some(s) = &mut self.sim {
+                ui.separator();
+                ui.label("Speed");
+                ui.add(
+                    egui::Slider::new(&mut s.speed, 0.02..=1.0)
+                        .logarithmic(true)
+                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                );
+            }
+            ui.separator();
+            let editing = !running;
+            if ui
+                .add_enabled(editing && self.editor.can_undo(), egui::Button::new("Undo"))
+                .on_hover_text("Undo")
+                .clicked()
+            {
+                self.undo();
+            }
+            if ui
+                .add_enabled(editing && self.editor.can_redo(), egui::Button::new("Redo"))
+                .on_hover_text("Redo")
+                .clicked()
+            {
+                self.redo();
+            }
+            if ui
+                .add_enabled(
+                    editing && matches!(self.selection, Selection::Component(_)),
+                    egui::Button::new("⟳ Rotate"),
+                )
+                .clicked()
+            {
+                self.rotate_selection();
+            }
+            if ui
+                .add_enabled(
+                    editing && self.selection != Selection::None,
+                    egui::Button::new("🗑 Delete"),
+                )
+                .clicked()
+            {
+                self.delete_selection();
+            }
+            if ui
+                .button("⛶ Fit")
+                .on_hover_text("Fit the circuit in the window")
+                .clicked()
+            {
+                self.fit_pending = true;
+            }
+        });
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.horizontal(|ui| {
+            match &self.sim {
+                Some(s) => {
+                    let state = if s.paused { "Paused" } else { "Running" };
+                    ui.label(format!("{state} · t = {:.2} s", s.sim.time()));
+                    let leak = s.sim.leak_l_per_min();
+                    if leak > 0.5 {
+                        ui.colored_label(
+                            theme.warn,
+                            format!("Air escaping from open ports: {leak:.0} l/min"),
+                        );
+                    }
+                }
+                None => {
+                    ui.label("Editing");
+                }
+            }
+            ui.separator();
+            ui.label(&self.status);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(format!("{:.0} %", self.view.zoom * 100.0));
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_example_is_valid_and_simulates() {
+        for (name, doc) in examples::all() {
+            let text = doc.to_json().unwrap();
+            let again = Document::from_json(&text).unwrap();
+            assert_eq!(again, doc, "{name}");
+            let mut sim = Simulation::new(&doc);
+            sim.advance(0.1);
+            assert!(
+                sim.leak_l_per_min() < 1.0,
+                "{name} leaks {} l/min at rest",
+                sim.leak_l_per_min()
+            );
+        }
+    }
+}

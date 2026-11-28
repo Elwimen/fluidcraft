@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/model", "crates/sim", "crates/ui-egui", "apps/fluidcraft"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+
+[workspace.dependencies]
+fluidcraft-model = { path = "crates/model" }
+fluidcraft-sim = { path = "crates/sim" }
+fluidcraft-ui-egui = { path = "crates/ui-egui" }
+
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+egui = "0.36"
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+rfd = "0.17"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

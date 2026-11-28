@@ -1,0 +1,79 @@
+//! Colour tokens. Every colour the editor paints comes from here.
+
+use egui::Color32;
+
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub sheet: Color32,
+    pub grid: Color32,
+    pub symbol: Color32,
+    pub symbol_dim: Color32,
+    pub selected: Color32,
+    pub hover: Color32,
+    pub port: Color32,
+    pub port_open: Color32,
+    pub line_idle: Color32,
+    pub line_live: Color32,
+    pub text: Color32,
+    pub text_dim: Color32,
+    pub warn: Color32,
+    pub ghost: Color32,
+}
+
+impl Theme {
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                sheet: Color32::from_rgb(0x1b, 0x1e, 0x23),
+                grid: Color32::from_rgb(0x2c, 0x31, 0x38),
+                symbol: Color32::from_rgb(0xd8, 0xdc, 0xe2),
+                symbol_dim: Color32::from_rgb(0x8a, 0x93, 0x9e),
+                selected: Color32::from_rgb(0xf2, 0xa5, 0x16),
+                hover: Color32::from_rgb(0x7f, 0xd1, 0xae),
+                port: Color32::from_rgb(0x9a, 0xa3, 0xad),
+                port_open: Color32::from_rgb(0xe0, 0x6c, 0x5a),
+                line_idle: Color32::from_rgb(0x6c, 0x7a, 0x8a),
+                line_live: Color32::from_rgb(0x4e, 0xa1, 0xff),
+                text: Color32::from_rgb(0xd8, 0xdc, 0xe2),
+                text_dim: Color32::from_rgb(0x8a, 0x93, 0x9e),
+                warn: Color32::from_rgb(0xf0, 0x8a, 0x4b),
+                ghost: Color32::from_rgba_unmultiplied(0xd8, 0xdc, 0xe2, 0x70),
+            }
+        } else {
+            Self {
+                sheet: Color32::from_rgb(0xfb, 0xfb, 0xf9),
+                grid: Color32::from_rgb(0xdd, 0xe1, 0xe6),
+                symbol: Color32::from_rgb(0x1e, 0x23, 0x2a),
+                symbol_dim: Color32::from_rgb(0x6b, 0x74, 0x80),
+                selected: Color32::from_rgb(0xc2, 0x6a, 0x00),
+                hover: Color32::from_rgb(0x1f, 0x8a, 0x5f),
+                port: Color32::from_rgb(0x55, 0x5f, 0x6b),
+                port_open: Color32::from_rgb(0xc0, 0x3a, 0x2b),
+                line_idle: Color32::from_rgb(0x7d, 0x93, 0xab),
+                line_live: Color32::from_rgb(0x15, 0x5e, 0xc8),
+                text: Color32::from_rgb(0x1e, 0x23, 0x2a),
+                text_dim: Color32::from_rgb(0x6b, 0x74, 0x80),
+                warn: Color32::from_rgb(0xb3, 0x4d, 0x00),
+                ghost: Color32::from_rgba_unmultiplied(0x1e, 0x23, 0x2a, 0x60),
+            }
+        }
+    }
+
+    /// Line colour for a gauge pressure in bar: idle at 0, full live colour from 6 bar.
+    pub fn pressure(&self, bar: f64) -> Color32 {
+        if bar < 0.05 {
+            return self.line_idle;
+        }
+        let t = (0.35 + 0.65 * (bar / 6.0)).clamp(0.0, 1.0) as f32;
+        lerp(self.line_idle, self.line_live, t)
+    }
+}
+
+fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}

@@ -1,0 +1,38 @@
+# FluidCraft
+
+**Design and simulate pneumatic circuits.** An open-source, pure-Rust fluid power simulator
+in the spirit of the classic educational simulators: draw a circuit from ISO 1219 symbols,
+press Start, and operate the valves while pistons move and lines light up with pressure.
+
+Status: early. Milestone 1 (pneumatics core) is in progress; see [ROADMAP.md](ROADMAP.md).
+
+## Run
+
+```bash
+cargo run -p fluidcraft                       # opens the first example
+cargo run -p fluidcraft -- my.fluidcraft.json
+```
+
+Linux needs the usual windowing development packages (Wayland or X11, xkbcommon).
+
+## Use
+
+- Pick a component in the **Library** and click the sheet to place it (Shift keeps placing).
+- Drag from one port to another to lay a line. A red ring marks a port with no line: in the
+  simulation it is open to atmosphere.
+- **R** or double-click rotates, **Del** deletes, **Ctrl+Z / Ctrl+Y** undo and redo, scroll
+  zooms, dragging the empty sheet pans.
+- **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a
+  pushbutton valve, or click a lever valve to toggle it.
+
+## How the simulation works
+
+Each group of connected ports is a volume of air; cylinder chambers are volumes that change
+with the piston. Valves, throttles and fittings are restrictions with an ISO 6358 sonic
+conductance. Air is an ideal gas at constant temperature, integrated at 10 µs steps.
+Pistons have mass, seal friction and end stops. Details: `crates/sim/src/lib.rs`.
+
+## Licence
+
+MIT OR Apache-2.0. Symbols and examples are original work; see [ATTRIBUTION.md](ATTRIBUTION.md).
+FluidCraft is independent and not affiliated with any maker of fluid power equipment or software.

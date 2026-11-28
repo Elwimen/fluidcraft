@@ -1,0 +1,13 @@
+[package]
+name = "fluidcraft-sim"
+description = "Lumped-parameter pneumatic circuit simulator for FluidCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fluidcraft-model.workspace = true
+
+[lints]
+workspace = true

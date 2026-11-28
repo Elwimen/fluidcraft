@@ -1,0 +1,48 @@
+//! FluidCraft circuit model: components, their ports, the lines between ports, and the
+//! commands that edit a circuit. No GUI and no simulation code lives here.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+#![forbid(unsafe_code)]
+
+pub mod command;
+pub mod component;
+pub mod document;
+pub mod geom;
+
+pub use command::{Command, Editor};
+pub use component::{Actuation, ComponentKind, LibraryEntry, PortDef, PortRole};
+pub use document::{Component, ComponentId, Document, Line, LineId, PortRef};
+pub use geom::Point;
+
+/// Errors from editing or loading a circuit. Every edit is validated; none of these panic.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ModelError {
+    #[error("no component with id {0}")]
+    NoComponent(u64),
+    #[error("no line with id {0}")]
+    NoLine(u64),
+    #[error("component {component} has no port {port}")]
+    NoPort { component: u64, port: usize },
+    #[error("a line cannot connect a port to itself")]
+    SelfConnection,
+    #[error("these two ports are already connected")]
+    DuplicateLine,
+    #[error("invalid value for {field}: {reason}")]
+    InvalidValue { field: &'static str, reason: String },
+    #[error("circuit too large: {0}")]
+    TooLarge(&'static str),
+    #[error("cannot read circuit file: {0}")]
+    Parse(String),
+    #[error("unsupported circuit format version {0}")]
+    UnsupportedFormat(u32),
+    #[error("nothing to undo")]
+    NothingToUndo,
+    #[error("nothing to redo")]
+    NothingToRedo,
+}

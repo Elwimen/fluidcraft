@@ -1,0 +1,122 @@
+//! FluidCraft desktop app: an eframe window around `fluidcraft-ui-egui`, plus native file
+//! dialogs. `fluidcraft [circuit.fluidcraft.json]` opens a circuit at startup.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+
+use fluidcraft_model::document::MAX_FILE_BYTES;
+use fluidcraft_ui_egui::{FileAction, FluidApp};
+
+struct App {
+    fluid: FluidApp,
+    path: Option<PathBuf>,
+    title: String,
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn read_circuit(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > MAX_FILE_BYTES as u64 {
+        return Err("file is too large to be a circuit".into());
+    }
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+impl App {
+    fn open_path(&mut self, path: PathBuf) {
+        let result =
+            read_circuit(&path).and_then(|t| self.fluid.open_document(&t, file_name(&path)));
+        match result {
+            Ok(()) => self.path = Some(path),
+            Err(e) => self
+                .fluid
+                .set_status(format!("Cannot open {}: {e}", path.display())),
+        }
+    }
+
+    fn handle(&mut self, action: FileAction) {
+        match action {
+            FileAction::Open => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("FluidCraft circuit", &["json"])
+                    .pick_file()
+                {
+                    self.open_path(p);
+                }
+            }
+            FileAction::Save { json, ask_path } => {
+                let target = match (&self.path, ask_path) {
+                    (Some(p), false) => Some(p.clone()),
+                    _ => rfd::FileDialog::new()
+                        .add_filter("FluidCraft circuit", &["json"])
+                        .set_file_name("circuit.fluidcraft.json")
+                        .save_file(),
+                };
+                let Some(path) = target else { return };
+                match std::fs::write(&path, json) {
+                    Ok(()) => {
+                        self.fluid.mark_saved(file_name(&path));
+                        self.path = Some(path);
+                    }
+                    Err(e) => self
+                        .fluid
+                        .set_status(format!("Cannot save {}: {e}", path.display())),
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(action) = self.fluid.ui(ui) {
+            self.handle(action);
+        }
+        let title = self.fluid.title();
+        if title != self.title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("FluidCraft")
+            .with_app_id("fluidcraft")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([640.0, 400.0]),
+        ..Default::default()
+    };
+    let start = std::env::args_os().nth(1).map(PathBuf::from);
+    eframe::run_native(
+        "FluidCraft",
+        options,
+        Box::new(move |_cc| {
+            let mut app = App {
+                fluid: FluidApp::new(),
+                path: None,
+                title: String::new(),
+            };
+            if let Some(p) = start {
+                app.open_path(p);
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

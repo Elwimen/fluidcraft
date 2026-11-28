@@ -1,0 +1,15 @@
+[package]
+name = "fluidcraft-model"
+description = "Circuit document model for FluidCraft: components, ports, lines and edit commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
