@@ -68,6 +68,10 @@ impl FluidApp {
 
     pub(crate) fn properties(&mut self, ui: &mut Ui) {
         if self.sim.is_some() {
+            if let Selection::Component(id) = self.selection {
+                self.live_settings(ui, id);
+                ui.separator();
+            }
             self.measurements(ui);
             return;
         }
@@ -175,6 +179,46 @@ impl FluidApp {
         ui.add_space(8.0);
         if ui.button("🗑 Delete component").clicked() {
             self.delete_selection();
+        }
+    }
+
+    /// Settings of the selected component that apply to the running simulation at once.
+    fn live_settings(&mut self, ui: &mut Ui, id: ComponentId) {
+        let Some(c) = self.editor.doc.component(id).cloned() else {
+            return;
+        };
+        let name = if c.label.is_empty() {
+            c.kind.display_name().to_string()
+        } else {
+            format!("{} {}", c.label, c.kind.display_name())
+        };
+        ui.heading("Live settings");
+        ui.label(egui::RichText::new(name).strong());
+        let mut kind = c.kind.clone();
+        if edit_live(ui, &mut kind) && kind != c.kind {
+            let applied = self.sim.as_mut().is_some_and(|s| s.sim.retune(id, &kind));
+            if applied {
+                // Keep the circuit in step with the simulation, as one undo step per drag.
+                if let Err(e) = self
+                    .editor
+                    .execute_merged(Command::SetKind { id, kind }, merge_key(id, 2))
+                {
+                    self.status = format!("Not changed: {e}.");
+                }
+            } else {
+                self.status = "That setting needs the simulation stopped.".into();
+            }
+        }
+        if ui.input(|i| i.pointer.any_released()) {
+            self.editor.end_merge();
+        }
+        if self.sim.as_ref().is_some_and(|s| s.paused) && matches!(c.kind, ComponentKind::Valve(_))
+        {
+            ui.label(
+                egui::RichText::new("Paused: click a box of the valve to switch to it.")
+                    .small()
+                    .weak(),
+            );
         }
     }
 
@@ -367,48 +411,89 @@ fn valve_editor(ui: &mut Ui, v: &mut ValveSpec, cx: &EditContext) -> bool {
         .checkbox(&mut v.detent, "Detent")
         .on_hover_text("Manual actuators latch: each click moves the valve and it stays there.")
         .changed();
+    changed |= exhaust_editor(ui, v);
+    changed
+}
+
+/// Fittings of the valve's open exhaust ports; also adjustable while simulating.
+fn exhaust_editor(ui: &mut Ui, v: &mut ValveSpec) -> bool {
+    let mut changed = false;
     let n = v.exhaust_port_count();
-    if n > 0 {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Open exhaust ports").strong());
-        v.exhausts.resize(n, Exhaust::Plain);
-        let names: Vec<&str> = v
-            .ports()
-            .iter()
-            .filter(|p| p.role == fluidcraft_model::PortRole::Exhaust)
-            .map(|p| p.name)
-            .collect();
-        for (i, e) in v.exhausts.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(format!("Port {}", names.get(i).copied().unwrap_or("?")));
-                egui::ComboBox::from_id_salt(("exhaust", i))
-                    .selected_text(e.label())
-                    .show_ui(ui, |ui| {
-                        for choice in Exhaust::choices() {
-                            let same = std::mem::discriminant(&choice) == std::mem::discriminant(e);
-                            if ui.selectable_label(same, choice.label()).clicked() && !same {
-                                *e = choice;
-                                changed = true;
-                            }
+    if n == 0 {
+        return false;
+    }
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Open exhaust ports").strong())
+        .on_hover_text("Applies while no line is attached to the port.");
+    v.exhausts.resize(n, Exhaust::Plain);
+    let names: Vec<&str> = v
+        .ports()
+        .iter()
+        .filter(|p| p.role == fluidcraft_model::PortRole::Exhaust)
+        .map(|p| p.name)
+        .collect();
+    for (i, e) in v.exhausts.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(format!("Port {}", names.get(i).copied().unwrap_or("?")));
+            egui::ComboBox::from_id_salt(("exhaust", i))
+                .selected_text(e.label())
+                .show_ui(ui, |ui| {
+                    for choice in Exhaust::choices() {
+                        let same = std::mem::discriminant(&choice) == std::mem::discriminant(e);
+                        if ui.selectable_label(same, choice.label()).clicked() && !same {
+                            *e = choice;
+                            changed = true;
                         }
-                    });
-                if let Exhaust::Throttled { opening_pct } = e {
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(opening_pct)
-                                .range(0.0..=100.0)
-                                .suffix(" %"),
-                        )
-                        .changed();
-                }
-            });
-        }
-        // Keep files tidy: all-plain fittings are stored as nothing.
-        if v.exhausts.iter().all(|e| *e == Exhaust::Plain) {
-            v.exhausts.clear();
+                    }
+                });
+        });
+        if let Exhaust::Throttled { opening_pct } = e {
+            changed |= slider_pct(ui, opening_pct, "Damping opening %");
         }
     }
+    // Keep files tidy: all-plain fittings are stored as nothing.
+    if v.exhausts.iter().all(|e| *e == Exhaust::Plain) {
+        v.exhausts.clear();
+    }
     changed
+}
+
+/// The settings that can change while the simulation runs. Returns true if any changed.
+fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
+    match kind {
+        ComponentKind::AirSupply { pressure_bar } => {
+            number(ui, "Pressure", pressure_bar, 0.0..=16.0, " bar")
+        }
+        ComponentKind::Throttle { opening_pct }
+        | ComponentKind::OneWayFlowControl { opening_pct } => {
+            slider_pct(ui, opening_pct, "Opening %")
+        }
+        ComponentKind::Valve(v) => {
+            let changed = exhaust_editor(ui, v);
+            if v.exhaust_port_count() == 0 {
+                ui.label(egui::RichText::new("Nothing to adjust while simulating.").weak());
+            }
+            changed
+        }
+        ComponentKind::SingleActingCylinder {
+            load_kg, spring_n, ..
+        } => {
+            let mut c = number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            c |= number(ui, "Spring (retracted)", spring_n, 0.0..=10_000.0, " N");
+            c
+        }
+        ComponentKind::DoubleActingCylinder { load_kg, .. } => {
+            number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg")
+        }
+        ComponentKind::CheckValve
+        | ComponentKind::ShuttleValve
+        | ComponentKind::TwoPressureValve
+        | ComponentKind::PressureGauge
+        | ComponentKind::Junction => {
+            ui.label(egui::RichText::new("Nothing to adjust while simulating.").weak());
+            false
+        }
+    }
 }
 
 fn marks_editor(ui: &mut Ui, marks: &mut Vec<Mark>, stroke_mm: f64, cx: &EditContext) -> bool {

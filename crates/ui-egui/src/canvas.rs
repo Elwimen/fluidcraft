@@ -287,6 +287,52 @@ impl FluidApp {
         local.x < mid
     }
 
+    /// The valve position whose box is under `screen`, as a spool value (1 = a, 0 = rest
+    /// or centre, -1 = b of a 3-position valve). Off the boxes, the next position in turn.
+    fn valve_position_at(&self, xf: &Xf, id: ComponentId, screen: Pos2) -> Option<f64> {
+        let c = self.editor.doc.component(id)?;
+        let ComponentKind::Valve(spec) = &c.kind else {
+            return None;
+        };
+        let three = spec.ways.positions() == 3;
+        let spool = match self.sim.as_ref().map(|s| s.sim.view(id)) {
+            Some(PartView::Valve { spool, .. }) => spool,
+            _ => 0.0,
+        };
+        let position_of_box = |k: usize| match (three, k) {
+            (_, 0) => 1.0,
+            (true, 1) => 0.0,
+            (true, _) => -1.0,
+            (false, _) => 0.0,
+        };
+        let w = spec.ways.box_width();
+        let local = xf
+            .to_sheet(screen)
+            .sub(c.pos)
+            .rotated((4 - c.rotation % 4) % 4);
+        let boxes = spec.ways.positions();
+        let over = (0..boxes).find(|k| {
+            let x0 = -w + w * *k as f32 + w * spool as f32;
+            local.x >= x0 && local.x <= x0 + w && local.y.abs() <= 15.0
+        });
+        Some(match over {
+            Some(k) => position_of_box(k),
+            None => {
+                // Cycle a → (centre →) b → a.
+                let order: &[f64] = if three {
+                    &[1.0, 0.0, -1.0]
+                } else {
+                    &[1.0, 0.0]
+                };
+                let now = order
+                    .iter()
+                    .position(|p| (p - spool).abs() < 0.5)
+                    .unwrap_or(0);
+                order.get((now + 1) % order.len()).copied().unwrap_or(0.0)
+            }
+        })
+    }
+
     fn simulation_input(&mut self, ui: &Ui, response: &egui::Response, xf: &Xf, hit: Hit) {
         let (pressed, released, at) = ui.input(|i| {
             (
@@ -295,21 +341,40 @@ impl FluidApp {
                 i.pointer.interact_pos(),
             )
         });
+        let paused = self.sim.as_ref().is_some_and(|s| s.paused);
         let manual = |app: &Self, id| app.sim.as_ref().is_some_and(|s| s.sim.is_manual(id));
+        let is_valve = |app: &Self, id| {
+            app.editor
+                .doc
+                .component(id)
+                .is_some_and(|c| matches!(c.kind, ComponentKind::Valve(_)))
+        };
         if pressed && response.hovered() {
-            if let (Hit::Component(id), Some(at)) = (hit, at)
-                && manual(self, id)
-            {
-                let left = self.pressed_side(xf, id, at);
-                if let Some(s) = &mut self.sim {
-                    s.sim.set_pressed(id, left, true);
+            if let Hit::Component(id) = hit {
+                // Clicking a component selects it, so its live settings show in Properties.
+                self.selection = Selection::Component(id);
+            } else {
+                self.selection = Selection::None;
+            }
+            if let (Hit::Component(id), Some(at)) = (hit, at) {
+                if paused && is_valve(self, id) {
+                    if let Some(position) = self.valve_position_at(xf, id, at)
+                        && let Some(s) = &mut self.sim
+                    {
+                        s.sim.set_valve_position(id, position);
+                    }
+                    return;
                 }
-                self.pressed = Some((id, left));
-                return;
+                if !paused && manual(self, id) {
+                    let left = self.pressed_side(xf, id, at);
+                    if let Some(s) = &mut self.sim {
+                        s.sim.set_pressed(id, left, true);
+                    }
+                    self.pressed = Some((id, left));
+                    return;
+                }
             }
-            if response.hovered() {
-                self.drag = Drag::Pan;
-            }
+            self.drag = Drag::Pan;
         }
         if released
             && let Some((id, left)) = self.pressed.take()
@@ -318,7 +383,7 @@ impl FluidApp {
             s.sim.set_pressed(id, left, false);
         }
         if let Hit::Component(id) = hit
-            && manual(self, id)
+            && ((paused && is_valve(self, id)) || (!paused && manual(self, id)))
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -418,10 +483,17 @@ impl FluidApp {
                 .map_or(PartView::None, |s| s.sim.view(c.id));
             let selected = self.selection == Selection::Component(c.id);
             let hovered = matches!(hit, Hit::Component(id) if id == c.id);
-            let manual = self.sim.as_ref().is_some_and(|s| s.sim.is_manual(c.id));
-            let color = if selected && self.sim.is_none() {
+            let paused = self.sim.as_ref().is_some_and(|s| s.paused);
+            let operable = self.sim.as_ref().is_some_and(|s| {
+                if paused {
+                    matches!(c.kind, ComponentKind::Valve(_))
+                } else {
+                    s.sim.is_manual(c.id)
+                }
+            });
+            let color = if selected {
                 theme.selected
-            } else if hovered && (self.sim.is_none() || manual) {
+            } else if hovered && (self.sim.is_none() || operable) {
                 theme.hover
             } else {
                 theme.symbol

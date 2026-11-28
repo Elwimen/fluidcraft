@@ -37,6 +37,12 @@ circuit is kept in the browser's local storage between visits.
 - **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a
   pushbutton valve, or click a lever valve to toggle it. A valve with manual actuators on
   both sides is operated on the side you click.
+- While simulating, click any component to select it: **Live settings** in Properties change
+  supply pressure, throttle and flow-control openings, exhaust fittings (including the
+  damping opening of a throttled exhaust), cylinder load and spring at once. Structural
+  changes (way type, actuators, bore, stroke) need the simulation stopped.
+- **Paused**, click a box of any valve to switch the valve to that position; **Step**
+  advances 10 ms at a time. On resume, springs, pilots and rollers take over again.
 - Select a valve to configure it: way type (2/2 … 5/3), the actuators on each side, detent,
   and what each open exhaust port is fitted with (plain, silencer, throttled, plugged).
 - Give a cylinder **marks** (for example `A1-` at 0 mm and `A1+` at full stroke); a roller

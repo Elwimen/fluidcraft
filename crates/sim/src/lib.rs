@@ -355,6 +355,28 @@ impl Simulation {
             .map_or((false, false), |(_, p)| p.manual_sides())
     }
 
+    /// Change the live-tunable settings of a component while simulating: supply pressure,
+    /// throttle openings, valve exhaust fittings, cylinder load and spring. Structural changes
+    /// (ports, way type, actuators, bore, stroke) need a new simulation. Returns false if
+    /// the component is unknown or `kind` is a different kind of component.
+    pub fn retune(&mut self, id: ComponentId, kind: &fluidcraft_model::ComponentKind) -> bool {
+        if kind.validate().is_err() {
+            return false;
+        }
+        match self.parts.iter_mut().find(|(cid, _)| *cid == id) {
+            Some((_, part)) => part.retune(kind, &mut self.nodes, &mut self.edges),
+            None => false,
+        }
+    }
+
+    /// Put a valve straight into a position (1 = box a, 0 = rest or centre, -1 = box b of a
+    /// 3-position valve). Meant for a paused simulation; physics resumes from there.
+    pub fn set_valve_position(&mut self, id: ComponentId, position: f64) {
+        if let Some((_, part)) = self.parts.iter_mut().find(|(cid, _)| *cid == id) {
+            part.force_valve_position(position);
+        }
+    }
+
     pub fn is_manual(&self, id: ComponentId) -> bool {
         let (l, r) = self.manual_sides(id);
         l || r

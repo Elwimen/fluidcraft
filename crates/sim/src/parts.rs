@@ -47,7 +47,17 @@ impl Marks {
 
 pub(crate) enum Part {
     Static,
-    Gauge { node: usize },
+    /// Fixed-pressure source node.
+    Supply {
+        node: usize,
+    },
+    /// An adjustable restriction (throttle, throttle of a one-way flow control).
+    Restriction {
+        edge: usize,
+    },
+    Gauge {
+        node: usize,
+    },
     Valve(Box<Valve>),
     Logic(Logic),
     Cylinder(Cylinder),
@@ -111,8 +121,17 @@ pub(crate) struct Valve {
     held: Option<f64>,
     left: Side,
     right: Side,
-    /// Edge, box index (0 = a, 1 = c or b, 2 = b), conductance factor.
-    passages: Vec<(usize, usize, f64)>,
+    passages: Vec<Passage>,
+}
+
+struct Passage {
+    edge: usize,
+    /// Box index: 0 = a, 1 = c or b, 2 = b.
+    pos_box: usize,
+    /// Conductance factor from an exhaust fitting.
+    factor: f64,
+    /// The open exhaust port this passage vents through, if any.
+    open_exhaust: Option<usize>,
 }
 
 pub(crate) struct Logic {
@@ -131,6 +150,7 @@ pub(crate) struct Cylinder {
     area_rod: f64,
     stroke: f64,
     mass: f64,
+    piston_mass: f64,
     spring_n: f64,
     coulomb: f64,
     viscous: f64,
@@ -159,6 +179,10 @@ fn series(a: f64, b: f64) -> f64 {
     1.0 / (1.0 / (a * a) + 1.0 / (b * b)).sqrt()
 }
 
+fn throttle_c(opening_pct: f64) -> f64 {
+    C_THROTTLE_FULL * (opening_pct / 100.0).clamp(0.0, 1.0)
+}
+
 /// Conductance factor for a passage that ends in an open exhaust port with `fitting`.
 fn exhaust_factor(fitting: Exhaust) -> f64 {
     let c = match fitting {
@@ -185,7 +209,7 @@ impl Part {
                 nodes.push(Node::fixed(P_ATM + pressure_bar.max(0.0) * 1.0e5));
                 let src = nodes.len() - 1;
                 push(edges, Edge::new(src, port(ports, 0), C_SUPPLY));
-                Part::Static
+                Part::Supply { node: src }
             }
             ComponentKind::Valve(spec) => {
                 Part::Valve(Box::new(Valve::build(spec, ports, edges, marks)))
@@ -239,17 +263,16 @@ impl Part {
             )),
             ComponentKind::OneWayFlowControl { opening_pct } => {
                 let (p1, p2) = (port(ports, 0), port(ports, 1));
-                let c = C_THROTTLE_FULL * (opening_pct / 100.0).clamp(0.0, 1.0);
-                push(edges, Edge::new(p1, p2, c));
+                let edge = push(edges, Edge::new(p1, p2, throttle_c(*opening_pct)));
                 let mut check = Edge::new(p1, p2, C_CHECK);
                 check.check = Some(CHECK_CRACK);
                 push(edges, check);
-                Part::Static
+                Part::Restriction { edge }
             }
             ComponentKind::Throttle { opening_pct } => {
-                let c = C_THROTTLE_FULL * (opening_pct / 100.0).clamp(0.0, 1.0);
-                push(edges, Edge::new(port(ports, 0), port(ports, 1), c));
-                Part::Static
+                let c = throttle_c(*opening_pct);
+                let edge = push(edges, Edge::new(port(ports, 0), port(ports, 1), c));
+                Part::Restriction { edge }
             }
             ComponentKind::CheckValve => {
                 let mut check = Edge::new(port(ports, 0), port(ports, 1), C_CHECK);
@@ -275,6 +298,54 @@ impl Part {
         }
     }
 
+    /// Apply settings that can change while the simulation runs. Returns false if this part
+    /// has nothing to retune for `kind` (a different kind of component).
+    pub fn retune(&mut self, kind: &ComponentKind, nodes: &mut [Node], edges: &mut [Edge]) -> bool {
+        match (self, kind) {
+            (Part::Supply { node }, ComponentKind::AirSupply { pressure_bar }) => {
+                if let Some(n) = nodes.get_mut(*node) {
+                    n.p = P_ATM + pressure_bar.max(0.0) * 1.0e5;
+                }
+                true
+            }
+            (
+                Part::Restriction { edge },
+                ComponentKind::Throttle { opening_pct }
+                | ComponentKind::OneWayFlowControl { opening_pct },
+            ) => {
+                if let Some(e) = edges.get_mut(*edge) {
+                    e.c = throttle_c(*opening_pct);
+                }
+                true
+            }
+            (Part::Valve(v), ComponentKind::Valve(spec)) => {
+                v.retune(spec);
+                true
+            }
+            (
+                Part::Cylinder(c),
+                ComponentKind::SingleActingCylinder {
+                    load_kg, spring_n, ..
+                },
+            ) => {
+                c.mass = c.piston_mass + load_kg.max(0.0);
+                c.spring_n = spring_n.max(0.0);
+                true
+            }
+            (Part::Cylinder(c), ComponentKind::DoubleActingCylinder { load_kg, .. }) => {
+                c.mass = c.piston_mass + load_kg.max(0.0);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn force_valve_position(&mut self, position: f64) {
+        if let Part::Valve(v) = self {
+            v.force_position(position);
+        }
+    }
+
     /// Which sides have manual actuators: (left, right).
     pub fn manual_sides(&self) -> (bool, bool) {
         match self {
@@ -292,7 +363,7 @@ impl Part {
     pub fn view(&self, nodes: &[Node]) -> PartView {
         let gauge = |n: usize| nodes.get(n).map_or(0.0, |n| (n.p - P_ATM) / 1.0e5);
         match self {
-            Part::Static => PartView::None,
+            Part::Static | Part::Supply { .. } | Part::Restriction { .. } => PartView::None,
             Part::Gauge { node } => PartView::Gauge { bar: gauge(*node) },
             Part::Valve(v) => PartView::Valve {
                 spool: v.spool,
@@ -324,7 +395,11 @@ impl Part {
         match self {
             Part::Valve(v) => v.update(dt, &gauge, marks, edges),
             Part::Logic(l) => l.update(&gauge, edges),
-            Part::Static | Part::Gauge { .. } | Part::Cylinder(_) => {}
+            Part::Static
+            | Part::Supply { .. }
+            | Part::Restriction { .. }
+            | Part::Gauge { .. }
+            | Part::Cylinder(_) => {}
         }
     }
 
@@ -343,21 +418,24 @@ impl Valve {
         let right_pilot = spec
             .has_right_pilot()
             .then(|| port(ports, main + usize::from(spec.has_left_pilot())));
-        let factor = |i: usize| -> f64 {
-            // An exhaust fitting only matters while the port is open (no line).
-            match spec.exhaust_for(i) {
-                Some(fitting) if port(ports, i) == ATM => exhaust_factor(fitting),
-                _ => 1.0,
-            }
-        };
         let mut passages = Vec::new();
         for (b, paths) in spec.boxes().iter().enumerate() {
             for (from, to) in &paths.flows {
-                let f = factor(*from).min(factor(*to));
+                // An exhaust fitting only matters while the port is open (no line).
+                let open_exhaust = [*from, *to]
+                    .into_iter()
+                    .find(|i| spec.exhaust_for(*i).is_some() && port(ports, *i) == ATM);
+                let factor = open_exhaust
+                    .and_then(|i| spec.exhaust_for(i))
+                    .map_or(1.0, exhaust_factor);
                 let mut edge = Edge::new(port(ports, *from), port(ports, *to), 0.0);
                 edge.vents = spec.exhaust_for(*from).is_some() || spec.exhaust_for(*to).is_some();
-                let e = push(edges, edge);
-                passages.push((e, b, f));
+                passages.push(Passage {
+                    edge: push(edges, edge),
+                    pos_box: b,
+                    factor,
+                    open_exhaust,
+                });
             }
         }
         Self {
@@ -368,6 +446,27 @@ impl Valve {
             left: Side::build(&spec.left, left_pilot, marks),
             right: Side::build(&spec.right, right_pilot, marks),
             passages,
+        }
+    }
+
+    /// Put the spool straight into `position` (paused editing). Physics takes over again on
+    /// the next step: a spring returns it, a detent or a memory valve keeps it.
+    fn force_position(&mut self, position: f64) {
+        let lo = if self.three { -1.0 } else { 0.0 };
+        if !position.is_finite() {
+            return;
+        }
+        self.spool = position.clamp(lo, 1.0).round();
+        if self.detent {
+            self.held = Some(self.spool);
+        }
+    }
+
+    fn retune(&mut self, spec: &ValveSpec) {
+        for p in &mut self.passages {
+            if let Some(i) = p.open_exhaust {
+                p.factor = spec.exhaust_for(i).map_or(1.0, exhaust_factor);
+            }
         }
     }
 
@@ -481,9 +580,9 @@ impl Valve {
             };
             f.clamp(0.0, 1.0)
         };
-        for (e, b, factor) in &self.passages {
-            if let Some(edge) = edges.get_mut(*e) {
-                edge.c = C_VALVE * factor * open(*b);
+        for p in &self.passages {
+            if let Some(edge) = edges.get_mut(p.edge) {
+                edge.c = C_VALVE * p.factor * open(p.pos_box);
             }
         }
     }
@@ -552,6 +651,7 @@ impl Cylinder {
             area_rod,
             stroke,
             mass: piston_mass + s.load.max(0.0),
+            piston_mass,
             spring_n: s.spring.max(0.0),
             coulomb,
             viscous: 50.0 * area_cap / 3.14e-4,

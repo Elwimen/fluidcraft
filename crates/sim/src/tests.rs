@@ -408,3 +408,88 @@ fn open_supply_vents_and_hostile_time_steps_are_ignored() {
     let empty = Simulation::new(&fluidcraft_model::Document::default());
     assert_eq!(empty.view(ComponentId(1)), PartView::None);
 }
+
+#[test]
+fn throttle_and_exhaust_fittings_retune_live() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::lever_detent(Ways::W52));
+    let c = b.add(ComponentKind::double_acting(100.0));
+    let f = b.add(ComponentKind::OneWayFlowControl { opening_pct: 100.0 });
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, c, 0);
+    b.connect(v, 1, f, 0);
+    b.connect(f, 1, c, 1);
+    let mut sim = b.sim();
+    sim.advance(0.3);
+    // Nearly close the flow control while the simulation runs: the stroke slows down.
+    assert!(sim.retune(f, &ComponentKind::OneWayFlowControl { opening_pct: 3.0 }));
+    click(&mut sim, v);
+    let slow = time_until(&mut sim, 20.0, |s| position(s, c) >= 1.0);
+    assert!(sim.retune(f, &ComponentKind::OneWayFlowControl { opening_pct: 100.0 }));
+    click(&mut sim, v);
+    time_until(&mut sim, 5.0, |s| position(s, c) <= 0.0);
+    click(&mut sim, v);
+    let fast = time_until(&mut sim, 20.0, |s| position(s, c) >= 1.0);
+    assert!(slow > 3.0 * fast, "slow {slow} fast {fast}");
+    // Plug valve exhaust 3 live: the B side can no longer vent, so it cannot extend again.
+    click(&mut sim, v);
+    time_until(&mut sim, 5.0, |s| position(s, c) <= 0.0);
+    let mut plugged = ValveSpec::lever_detent(Ways::W52);
+    plugged.exhausts = vec![Exhaust::Plugged, Exhaust::Plain];
+    assert!(sim.retune(v, &ComponentKind::Valve(plugged)));
+    click(&mut sim, v);
+    sim.advance(2.0);
+    // The trapped air is compressed by the larger piston face until the forces balance
+    // (about 8 bar abs, a quarter of the stroke) and then holds the piston there.
+    let held = position(&sim, c);
+    sim.advance(1.0);
+    assert!(held > 0.05 && held < 0.5, "stops part-way: {held}");
+    assert!((position(&sim, c) - held).abs() < 0.01, "and stays");
+    // Wrong kind or invalid values are refused.
+    assert!(!sim.retune(f, &ComponentKind::AirSupply { pressure_bar: 6.0 }));
+    assert!(!sim.retune(
+        f,
+        &ComponentKind::Throttle {
+            opening_pct: f64::NAN
+        }
+    ));
+}
+
+#[test]
+fn supply_pressure_changes_live_and_valves_can_be_set_while_paused() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let g = b.add(ComponentKind::PressureGauge);
+    let v = b.valve(ValveSpec::double_pilot(Ways::W52));
+    let c = b.add(ComponentKind::double_acting(100.0));
+    b.connect(s, 0, g, 0);
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, c, 0);
+    b.connect(v, 1, c, 1);
+    let mut sim = b.sim();
+    sim.advance(0.3);
+    assert!(sim.retune(s, &ComponentKind::AirSupply { pressure_bar: 3.0 }));
+    sim.advance(0.3);
+    assert!((gauge(&sim, g) - 3.0).abs() < 0.05, "{}", gauge(&sim, g));
+    // No pilot signals: the memory valve stays wherever it is put.
+    sim.set_valve_position(v, 1.0);
+    assert_eq!(
+        sim.view(v),
+        PartView::Valve {
+            spool: 1.0,
+            three_position: false
+        }
+    );
+    let t = time_until(&mut sim, 3.0, |s| position(s, c) >= 1.0);
+    assert!(t.is_finite(), "extends after being switched by hand");
+    sim.set_valve_position(v, f64::NAN);
+    sim.set_valve_position(v, -5.0);
+    assert_eq!(
+        sim.view(v),
+        PartView::Valve {
+            spool: 0.0,
+            three_position: false
+        }
+    );
+}

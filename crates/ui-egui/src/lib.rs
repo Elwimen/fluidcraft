@@ -268,8 +268,8 @@ impl FluidApp {
         if f5 {
             self.toggle_simulation();
         }
-        if space && let Some(s) = &mut self.sim {
-            s.paused = !s.paused;
+        if space {
+            self.toggle_pause();
         }
         if del {
             self.delete_selection();
@@ -283,6 +283,17 @@ impl FluidApp {
             self.selection = Selection::None;
         }
         None
+    }
+
+    pub(crate) fn toggle_pause(&mut self) {
+        if let Some(s) = &mut self.sim {
+            s.paused = !s.paused;
+            self.status = if s.paused {
+                "Paused: click a valve's box to switch it; adjust settings in Properties.".into()
+            } else {
+                "Simulating.".into()
+            };
+        }
     }
 
     pub(crate) fn toggle_simulation(&mut self) {
@@ -478,9 +489,16 @@ impl FluidApp {
                 )
                 .on_hover_text("Pause or resume (Space)")
                 .clicked()
+            {
+                self.toggle_pause();
+            }
+            if ui
+                .add_enabled(paused, egui::Button::new("⏭ Step"))
+                .on_hover_text("Advance 10 ms while paused")
+                .clicked()
                 && let Some(s) = &mut self.sim
             {
-                s.paused = !s.paused;
+                s.sim.advance(0.01);
             }
             if ui
                 .add_enabled(running, egui::Button::new("■ Stop"))

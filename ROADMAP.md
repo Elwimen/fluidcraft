@@ -18,6 +18,7 @@
 - [x] Configurable directional valve: 2/2, 3/2, 4/2, 5/2, 5/3 (closed / exhausted /
       pressurised centre), actuators per side (pushbutton, lever, roller, pilot, spring),
       detent, exhaust fittings (plain, silencer, throttled, plugged)
+- [x] Live settings while simulating; switch valves by hand and single-step while paused
 - [ ] State diagram (pressures, switching signals) and diagram export
 - [ ] Multi-select, copy/paste, rubber-band selection
 - [x] Web build (wasm, WebGL2) with browser open/save and local autosave
