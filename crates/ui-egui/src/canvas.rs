@@ -599,7 +599,10 @@ impl FluidApp {
                 Some(false) => (theme.wire_idle, 1.2),
                 None => {
                     let bar = s.sim.port_bar(a);
-                    (theme.pressure(bar), if bar > 0.05 { 2.4 } else { 1.4 })
+                    (
+                        theme.pressure(bar),
+                        if bar.abs() > 0.05 { 2.4 } else { 1.4 },
+                    )
                 }
             },
             None if electric => (theme.wire_idle, 1.2),

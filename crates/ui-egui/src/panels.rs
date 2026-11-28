@@ -308,6 +308,25 @@ impl FluidApp {
                             ui.label(format!("{bar:.2} bar"));
                             ui.end_row();
                         }
+                        PartView::Cup {
+                            vacuum_bar,
+                            part,
+                            holding,
+                        } => {
+                            ui.label(name);
+                            let state = match (part, holding) {
+                                (false, _) => "no part",
+                                (true, true) => "holding",
+                                (true, false) => "part slips",
+                            };
+                            ui.label(format!("-{vacuum_bar:.2} bar, {state}"));
+                            ui.end_row();
+                        }
+                        PartView::Open { open } => {
+                            ui.label(name);
+                            ui.label(if open { "open" } else { "closed" });
+                            ui.end_row();
+                        }
                         PartView::Flow { l_min } => {
                             ui.label(name);
                             ui.label(format!("{l_min:.1} l/min"));
@@ -627,8 +646,29 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
             c
         }
         ComponentKind::PressureRegulator { set_bar, .. }
-        | ComponentKind::PressureReliefValve { set_bar } => {
+        | ComponentKind::PressureReliefValve { set_bar }
+        | ComponentKind::PressureControlValve { set_bar, .. } => {
             number(ui, "Set pressure", set_bar, 0.0..=16.0, " bar")
+        }
+        ComponentKind::DoubleFlowControl {
+            opening_12_pct,
+            opening_21_pct,
+        } => {
+            let mut c = slider_pct(ui, opening_12_pct, "1 → 2 opening %");
+            c |= slider_pct(ui, opening_21_pct, "2 → 1 opening %");
+            c
+        }
+        ComponentKind::VacuumGenerator { max_vacuum_bar } => {
+            number(ui, "Rated vacuum", max_vacuum_bar, 0.05..=0.99, " bar")
+        }
+        ComponentKind::SuctionCup { load_kg, .. } => {
+            number(ui, "Workpiece", load_kg, 0.0..=10_000.0, " kg")
+        }
+        ComponentKind::FluidicMuscle { load_kg, .. } => {
+            number(ui, "Hanging load", load_kg, 0.0..=10_000.0, " kg")
+        }
+        ComponentKind::VacuumSwitch { threshold_bar, .. } => {
+            number(ui, "Switches at vacuum", threshold_bar, 0.01..=0.99, " bar")
         }
         ComponentKind::TimeDelayValve { opening_pct, .. } => {
             slider_pct(ui, opening_pct, "Throttle opening %")
@@ -701,6 +741,9 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
         | ComponentKind::PressureGauge
         | ComponentKind::Junction
         | ComponentKind::QuickExhaustValve
+        | ComponentKind::MultiPositionCylinder { .. }
+        | ComponentKind::Orifice { .. }
+        | ComponentKind::ShutOffValve { .. }
         | ComponentKind::Silencer
         | ComponentKind::Plug
         | ComponentKind::FlowMeter
@@ -808,20 +851,28 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
         ComponentKind::PilotedCheckValve {
             crack_bar,
             pilot_bar,
+            pilot_closes,
         } => {
             let mut c = number(ui, "Opening pressure", crack_bar, 0.0..=10.0, " bar");
             c |= number(ui, "Pilot pressure", pilot_bar, 0.2..=12.0, " bar");
+            c |= ui.checkbox(pilot_closes, "Pilot closes it").changed();
             hint(
                 ui,
-                "Passes 1 → 2; a pilot signal at 21 also opens it 2 → 1.",
+                if *pilot_closes {
+                    "Passes 1 → 2 until a pilot signal at 21 closes it."
+                } else {
+                    "Passes 1 → 2; a pilot signal at 21 also opens it 2 → 1."
+                },
             );
             c
         }
         ComponentKind::PressureRegulator {
             set_bar,
             service_unit,
+            relieving,
         } => {
             let mut c = number(ui, "Set pressure", set_bar, 0.0..=16.0, " bar");
+            c |= ui.checkbox(relieving, "Relieving").changed();
             c |= ui
                 .checkbox(service_unit, "Air service unit (filter, regulator, gauge)")
                 .changed();
@@ -846,6 +897,98 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
                 ui,
                 "A signal at 12 fills a small reservoir through the throttle; the valve \
                  switches at 3 bar. Smaller opening, longer delay.",
+            );
+            c
+        }
+        ComponentKind::MultiPositionCylinder {
+            bore_mm,
+            stroke1_mm,
+            stroke2_mm,
+            load_kg,
+        } => {
+            let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
+            c |= number(ui, "Stroke 1", stroke1_mm, 1.0..=3000.0, " mm");
+            c |= number(ui, "Stroke 2", stroke2_mm, 1.0..=3000.0, " mm");
+            c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            hint(
+                ui,
+                "A1/B1 drive the first cylinder, A2/B2 the second: four positions.",
+            );
+            c
+        }
+        ComponentKind::FluidicMuscle {
+            diameter_mm,
+            length_mm,
+            load_kg,
+        } => {
+            let mut c = number(ui, "Diameter", diameter_mm, 5.0..=100.0, " mm");
+            c |= number(ui, "Length", length_mm, 20.0..=10_000.0, " mm");
+            c |= number(ui, "Hanging load", load_kg, 0.0..=10_000.0, " kg");
+            hint(
+                ui,
+                "Contracts by up to a quarter of its length under pressure.",
+            );
+            c
+        }
+        ComponentKind::VacuumGenerator { max_vacuum_bar } => {
+            let c = number(ui, "Rated vacuum", max_vacuum_bar, 0.05..=0.99, " bar");
+            hint(
+                ui,
+                "Supply at 1 draws a vacuum at V (rated at 5 bar); air leaves at 3.",
+            );
+            c
+        }
+        ComponentKind::SuctionCup {
+            diameter_mm,
+            load_kg,
+        } => {
+            let mut c = number(ui, "Diameter", diameter_mm, 2.0..=500.0, " mm");
+            c |= number(ui, "Workpiece", load_kg, 0.0..=10_000.0, " kg");
+            hint(
+                ui,
+                "Click it while simulating to put the workpiece on or take it off.",
+            );
+            c
+        }
+        ComponentKind::VacuumSwitch {
+            normally_closed,
+            threshold_bar,
+        } => {
+            let mut c = ui.checkbox(normally_closed, "Normally closed").changed();
+            c |= number(ui, "Switches at vacuum", threshold_bar, 0.01..=0.99, " bar");
+            c
+        }
+        ComponentKind::Orifice {
+            diameter_mm,
+            nozzle,
+        } => {
+            let mut c = number(ui, "Diameter", diameter_mm, 0.05..=50.0, " mm");
+            c |= ui.checkbox(nozzle, "Nozzle (rounded inlet)").changed();
+            c
+        }
+        ComponentKind::ShutOffValve { open } => {
+            let c = ui.checkbox(open, "Open at start").changed();
+            hint(ui, "Click it while simulating to open or close it.");
+            c
+        }
+        ComponentKind::DoubleFlowControl {
+            opening_12_pct,
+            opening_21_pct,
+        } => {
+            let mut c = slider_pct(ui, opening_12_pct, "1 → 2 opening %");
+            c |= slider_pct(ui, opening_21_pct, "2 → 1 opening %");
+            c
+        }
+        ComponentKind::PressureControlValve { set_bar, opening } => {
+            let mut c = number(ui, "Set pressure", set_bar, 0.0..=16.0, " bar");
+            c |= ui.checkbox(opening, "Opening (sequence) type").changed();
+            hint(
+                ui,
+                if *opening {
+                    "Opens 1 → 2 once port 1 exceeds the set pressure."
+                } else {
+                    "Closes once port 2 reaches the set pressure (does not vent)."
+                },
             );
             c
         }
@@ -916,13 +1059,17 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             spring_n,
             marks,
             options,
+            spring_extends,
         } => {
             let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
             let max_rod = (*bore_mm - 1.0).max(1.0);
             c |= number(ui, "Rod", rod_mm, 1.0..=max_rod, " mm");
             c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
-            c |= number(ui, "Spring (retracted)", spring_n, 0.0..=10_000.0, " N");
+            c |= number(ui, "Spring force", spring_n, 0.0..=10_000.0, " N");
+            c |= ui
+                .checkbox(spring_extends, "Spring extends (air at B retracts)")
+                .changed();
             c |= cylinder_options(ui, options, *stroke_mm);
             c |= marks_editor(ui, marks, *stroke_mm, cx);
             c
@@ -935,6 +1082,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             marks,
             options,
             through_rod,
+            rodless,
         } => {
             let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
             let max_rod = (*bore_mm - 1.0).max(1.0);
@@ -943,6 +1091,9 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
             c |= ui
                 .checkbox(through_rod, "Through rod (equal areas)")
+                .changed();
+            c |= ui
+                .checkbox(rodless, "Rodless (linear drive with carriage)")
                 .changed();
             c |= cylinder_options(ui, options, *stroke_mm);
             c |= marks_editor(ui, marks, *stroke_mm, cx);

@@ -110,6 +110,9 @@ pub enum ComponentKind {
         marks: Vec<Mark>,
         #[serde(default)]
         options: CylinderOptions,
+        /// The spring extends it and air at port B retracts it.
+        #[serde(default)]
+        spring_extends: bool,
     },
     DoubleActingCylinder {
         bore_mm: f64,
@@ -123,6 +126,62 @@ pub enum ComponentKind {
         /// Rod through both ends: equal areas on both sides.
         #[serde(default)]
         through_rod: bool,
+        /// Rodless cylinder (linear drive): full bore area on both sides.
+        #[serde(default)]
+        rodless: bool,
+    },
+    /// Two cylinders back to back: four positions (0, stroke 1, stroke 2, both).
+    MultiPositionCylinder {
+        bore_mm: f64,
+        stroke1_mm: f64,
+        stroke2_mm: f64,
+        load_kg: f64,
+    },
+    /// Fluidic muscle: a hose that shortens under pressure, pulling `load_kg`.
+    FluidicMuscle {
+        diameter_mm: f64,
+        length_mm: f64,
+        load_kg: f64,
+    },
+    /// Vacuum generator (ejector): supply at 1 draws a vacuum at port V, exhaust at 3.
+    VacuumGenerator {
+        /// Deepest vacuum it reaches at 5 bar supply, bar below atmosphere.
+        #[serde(default = "default_vacuum")]
+        max_vacuum_bar: f64,
+    },
+    /// Suction cup. Click it while simulating to put a workpiece on it or take it off.
+    SuctionCup {
+        diameter_mm: f64,
+        load_kg: f64,
+    },
+    /// Vacuum switch: operates its contact below `threshold_bar` of vacuum.
+    VacuumSwitch {
+        #[serde(default)]
+        normally_closed: bool,
+        threshold_bar: f64,
+    },
+    /// Fixed restriction (orifice, or a nozzle when `nozzle`).
+    Orifice {
+        diameter_mm: f64,
+        #[serde(default)]
+        nozzle: bool,
+    },
+    /// Manual shut-off (ball) valve; click it while simulating to open or close it.
+    ShutOffValve {
+        #[serde(default = "default_true")]
+        open: bool,
+    },
+    /// Double one-way flow control: one throttle for each direction.
+    DoubleFlowControl {
+        opening_12_pct: f64,
+        opening_21_pct: f64,
+    },
+    /// 2-way pressure-control valve: `opening` opens 1 → 2 once port 1 exceeds `set_bar`
+    /// (sequence function); otherwise it closes once port 2 exceeds it (reducing function,
+    /// non-relieving).
+    PressureControlValve {
+        set_bar: f64,
+        opening: bool,
     },
     /// Semi-rotary (swivel) actuator: turns through `swing_deg` with ports A and B.
     SemiRotaryActuator {
@@ -156,6 +215,9 @@ pub enum ComponentKind {
         crack_bar: f64,
         #[serde(default = "default_pilot")]
         pilot_bar: f64,
+        /// The pilot closes it instead of opening it backwards.
+        #[serde(default)]
+        pilot_closes: bool,
     },
     /// Pressure regulator (reducing valve) with relief: holds port 2 at `set_bar`.
     /// `service_unit` draws it as filter–regulator–gauge service unit.
@@ -163,6 +225,9 @@ pub enum ComponentKind {
         set_bar: f64,
         #[serde(default)]
         service_unit: bool,
+        /// Vents port 2 when it is pushed above the set pressure.
+        #[serde(default = "default_true")]
+        relieving: bool,
     },
     /// Pressure relief valve: vents port 1 above `set_bar`.
     PressureReliefValve {
@@ -263,6 +328,14 @@ impl CylinderOptions {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_vacuum() -> f64 {
+    0.85
+}
+
 fn default_supply_flow() -> f64 {
     1000.0
 }
@@ -280,12 +353,13 @@ fn default_cushion_pct() -> f64 {
 }
 
 /// Library categories in palette order.
-pub const LIBRARY_CATEGORIES: [&str; 8] = [
+pub const LIBRARY_CATEGORIES: [&str; 9] = [
     "Supply",
     "Directional valves",
     "Pressure valves",
     "Flow and logic",
     "Actuators",
+    "Vacuum",
     "Measuring",
     "Lines",
     "Electrical",
@@ -321,6 +395,7 @@ impl ComponentKind {
             spring_n: 15.0,
             marks: Vec::new(),
             options: CylinderOptions::default(),
+            spring_extends: false,
         }
     }
 
@@ -337,6 +412,7 @@ impl ComponentKind {
             marks: Vec::new(),
             options: CylinderOptions::default(),
             through_rod: false,
+            rodless: false,
         }
     }
 
@@ -438,6 +514,7 @@ impl ComponentKind {
                 ComponentKind::PressureRegulator {
                     set_bar: 5.0,
                     service_unit: true,
+                    relieving: true,
                 },
             ),
             e(
@@ -446,6 +523,140 @@ impl ComponentKind {
                 ComponentKind::PressureRegulator {
                     set_bar: 4.0,
                     service_unit: false,
+                    relieving: true,
+                },
+            ),
+            e(
+                "Pressure valves",
+                "Pressure regulator, non-relieving",
+                ComponentKind::PressureRegulator {
+                    set_bar: 4.0,
+                    service_unit: false,
+                    relieving: false,
+                },
+            ),
+            e(
+                "Pressure valves",
+                "Pressure control valve, opening",
+                ComponentKind::PressureControlValve {
+                    set_bar: 4.0,
+                    opening: true,
+                },
+            ),
+            e(
+                "Pressure valves",
+                "Pressure control valve, closing",
+                ComponentKind::PressureControlValve {
+                    set_bar: 4.0,
+                    opening: false,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Orifice",
+                ComponentKind::Orifice {
+                    diameter_mm: 1.0,
+                    nozzle: false,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Nozzle",
+                ComponentKind::Orifice {
+                    diameter_mm: 1.0,
+                    nozzle: true,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Double one-way flow control",
+                ComponentKind::DoubleFlowControl {
+                    opening_12_pct: 30.0,
+                    opening_21_pct: 30.0,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Shut-off valve",
+                ComponentKind::ShutOffValve { open: true },
+            ),
+            e(
+                "Flow and logic",
+                "Check valve, pilot to close",
+                ComponentKind::PilotedCheckValve {
+                    crack_bar: default_crack(),
+                    pilot_bar: default_pilot(),
+                    pilot_closes: true,
+                },
+            ),
+            e(
+                "Actuators",
+                "Single-acting cylinder, spring extends",
+                ComponentKind::SingleActingCylinder {
+                    bore_mm: 20.0,
+                    rod_mm: 8.0,
+                    stroke_mm: 50.0,
+                    load_kg: 0.5,
+                    spring_n: 15.0,
+                    marks: Vec::new(),
+                    options: CylinderOptions::default(),
+                    spring_extends: true,
+                },
+            ),
+            e(
+                "Actuators",
+                "Rodless cylinder",
+                ComponentKind::DoubleActingCylinder {
+                    bore_mm: 25.0,
+                    rod_mm: 10.0,
+                    stroke_mm: 200.0,
+                    load_kg: 1.0,
+                    marks: Vec::new(),
+                    options: CylinderOptions::default(),
+                    through_rod: false,
+                    rodless: true,
+                },
+            ),
+            e(
+                "Actuators",
+                "Multi-position cylinder",
+                ComponentKind::MultiPositionCylinder {
+                    bore_mm: 20.0,
+                    stroke1_mm: 50.0,
+                    stroke2_mm: 100.0,
+                    load_kg: 0.5,
+                },
+            ),
+            e(
+                "Actuators",
+                "Fluidic muscle",
+                ComponentKind::FluidicMuscle {
+                    diameter_mm: 20.0,
+                    length_mm: 200.0,
+                    load_kg: 10.0,
+                },
+            ),
+            e(
+                "Vacuum",
+                "Vacuum generator",
+                ComponentKind::VacuumGenerator {
+                    max_vacuum_bar: default_vacuum(),
+                },
+            ),
+            e(
+                "Vacuum",
+                "Suction cup",
+                ComponentKind::SuctionCup {
+                    diameter_mm: 30.0,
+                    load_kg: 1.0,
+                },
+            ),
+            e(
+                "Vacuum",
+                "Vacuum switch",
+                ComponentKind::VacuumSwitch {
+                    normally_closed: false,
+                    threshold_bar: 0.5,
                 },
             ),
             e(
@@ -485,6 +696,7 @@ impl ComponentKind {
                 ComponentKind::PilotedCheckValve {
                     crack_bar: default_crack(),
                     pilot_bar: default_pilot(),
+                    pilot_closes: false,
                 },
             ),
             e(
@@ -612,11 +824,39 @@ impl ComponentKind {
             ComponentKind::AirSupply { .. } => "Compressed air supply",
             ComponentKind::Valve(v) => v.display_name(),
             ComponentKind::SingleActingCylinder { .. } => "Single-acting cylinder",
+            ComponentKind::DoubleActingCylinder { rodless: true, .. } => "Rodless cylinder",
             ComponentKind::DoubleActingCylinder { .. } => "Double-acting cylinder",
             ComponentKind::OneWayFlowControl { .. } => "One-way flow control",
             ComponentKind::Throttle { .. } => "Throttle",
             ComponentKind::CheckValve { .. } => "Check valve",
-            ComponentKind::PilotedCheckValve { .. } => "Piloted check valve",
+            ComponentKind::PilotedCheckValve { pilot_closes, .. } => {
+                if *pilot_closes {
+                    "Check valve, pilot to close"
+                } else {
+                    "Piloted check valve"
+                }
+            }
+            ComponentKind::MultiPositionCylinder { .. } => "Multi-position cylinder",
+            ComponentKind::FluidicMuscle { .. } => "Fluidic muscle",
+            ComponentKind::VacuumGenerator { .. } => "Vacuum generator",
+            ComponentKind::SuctionCup { .. } => "Suction cup",
+            ComponentKind::VacuumSwitch { .. } => "Vacuum switch",
+            ComponentKind::Orifice { nozzle, .. } => {
+                if *nozzle {
+                    "Nozzle"
+                } else {
+                    "Orifice"
+                }
+            }
+            ComponentKind::ShutOffValve { .. } => "Shut-off valve",
+            ComponentKind::DoubleFlowControl { .. } => "Double one-way flow control",
+            ComponentKind::PressureControlValve { opening, .. } => {
+                if *opening {
+                    "Pressure control valve, opening"
+                } else {
+                    "Pressure control valve, closing"
+                }
+            }
             ComponentKind::PressureRegulator { service_unit, .. } => {
                 if *service_unit {
                     "Air service unit"
@@ -670,8 +910,17 @@ impl ComponentKind {
             | ComponentKind::PressureReliefValve { .. }
             | ComponentKind::TimeDelayValve { .. }
             | ComponentKind::QuickExhaustValve
+            | ComponentKind::Orifice { .. }
+            | ComponentKind::ShutOffValve { .. }
+            | ComponentKind::DoubleFlowControl { .. }
+            | ComponentKind::PressureControlValve { .. }
+            | ComponentKind::VacuumGenerator { .. }
             | ComponentKind::ShuttleValve
             | ComponentKind::TwoPressureValve => "V",
+            ComponentKind::MultiPositionCylinder { .. }
+            | ComponentKind::FluidicMuscle { .. }
+            | ComponentKind::SuctionCup { .. } => "A",
+            ComponentKind::VacuumSwitch { .. } => "B",
             ComponentKind::SemiRotaryActuator { .. } | ComponentKind::AirMotor { .. } => "A",
             ComponentKind::Silencer | ComponentKind::Plug => "",
             ComponentKind::FlowMeter => "F",
@@ -699,6 +948,7 @@ impl ComponentKind {
                 | ComponentKind::ElectricGround
                 | ComponentKind::Contact { .. }
                 | ComponentKind::PressureSwitch { .. }
+                | ComponentKind::VacuumSwitch { .. }
                 | ComponentKind::RelayCoil { .. }
                 | ComponentKind::SolenoidCoil
                 | ComponentKind::Lamp
@@ -724,9 +974,36 @@ impl ComponentKind {
         match self {
             ComponentKind::AirSupply { .. } => vec![port("1", 0.0, -20.0, Supply)],
             ComponentKind::Valve(v) => v.ports(),
-            ComponentKind::SingleActingCylinder { .. } => {
-                vec![port("A", -30.0, 20.0, Working)]
+            ComponentKind::SingleActingCylinder { spring_extends, .. } => {
+                if *spring_extends {
+                    vec![port("B", 30.0, 20.0, Working)]
+                } else {
+                    vec![port("A", -30.0, 20.0, Working)]
+                }
             }
+            ComponentKind::MultiPositionCylinder { .. } => vec![
+                port("A1", -50.0, 20.0, Working),
+                port("B1", -10.0, 20.0, Working),
+                port("A2", 10.0, 20.0, Working),
+                port("B2", 50.0, 20.0, Working),
+            ],
+            ComponentKind::FluidicMuscle { .. } => vec![port("1", -40.0, 0.0, Working)],
+            ComponentKind::VacuumGenerator { .. } => vec![
+                port("1", -30.0, 0.0, Supply),
+                port("3", 30.0, 0.0, Exhaust),
+                port("V", 0.0, 20.0, Working),
+            ],
+            ComponentKind::SuctionCup { .. } => vec![port("1", 0.0, -20.0, Working)],
+            ComponentKind::Orifice { .. }
+            | ComponentKind::ShutOffValve { .. }
+            | ComponentKind::PressureControlValve { .. } => vec![
+                port("1", 0.0, 30.0, Working),
+                port("2", 0.0, -30.0, Working),
+            ],
+            ComponentKind::DoubleFlowControl { .. } => vec![
+                port("1", 0.0, 40.0, Working),
+                port("2", 0.0, -40.0, Working),
+            ],
             ComponentKind::DoubleActingCylinder { .. } => vec![
                 port("A", -30.0, 20.0, Working),
                 port("B", 30.0, 20.0, Working),
@@ -785,6 +1062,9 @@ impl ComponentKind {
             }
             | ComponentKind::PressureSwitch {
                 normally_closed, ..
+            }
+            | ComponentKind::VacuumSwitch {
+                normally_closed, ..
             } => {
                 let (a, b) = if *normally_closed {
                     ("11", "12")
@@ -792,7 +1072,10 @@ impl ComponentKind {
                     ("13", "14")
                 };
                 let mut v = vec![port(a, 0.0, -20.0, Electric), port(b, 0.0, 20.0, Electric)];
-                if matches!(self, ComponentKind::PressureSwitch { .. }) {
+                if matches!(
+                    self,
+                    ComponentKind::PressureSwitch { .. } | ComponentKind::VacuumSwitch { .. }
+                ) {
                     v.push(port("P", -40.0, 0.0, Gauge));
                 }
                 v
@@ -822,6 +1105,7 @@ impl ComponentKind {
             ComponentKind::PilotedCheckValve {
                 crack_bar,
                 pilot_bar,
+                ..
             } => {
                 range("crack_bar", *crack_bar, 0.0, 10.0)?;
                 range("pilot_bar", *pilot_bar, 0.2, 12.0)
@@ -833,6 +1117,53 @@ impl ComponentKind {
             ComponentKind::TimeDelayValve { opening_pct, .. } => {
                 range("opening_pct", *opening_pct, 0.0, 100.0)
             }
+            ComponentKind::MultiPositionCylinder {
+                bore_mm,
+                stroke1_mm,
+                stroke2_mm,
+                load_kg,
+            } => {
+                range("bore_mm", *bore_mm, 2.0, 500.0)?;
+                range("stroke1_mm", *stroke1_mm, 1.0, 3000.0)?;
+                range("stroke2_mm", *stroke2_mm, 1.0, 3000.0)?;
+                range("load_kg", *load_kg, 0.0, 10_000.0)
+            }
+            ComponentKind::FluidicMuscle {
+                diameter_mm,
+                length_mm,
+                load_kg,
+            } => {
+                range("diameter_mm", *diameter_mm, 5.0, 100.0)?;
+                range("length_mm", *length_mm, 20.0, 10_000.0)?;
+                range("load_kg", *load_kg, 0.0, 10_000.0)
+            }
+            ComponentKind::VacuumGenerator { max_vacuum_bar } => {
+                range("max_vacuum_bar", *max_vacuum_bar, 0.05, 0.99)
+            }
+            ComponentKind::SuctionCup {
+                diameter_mm,
+                load_kg,
+            } => {
+                range("diameter_mm", *diameter_mm, 2.0, 500.0)?;
+                range("load_kg", *load_kg, 0.0, 10_000.0)
+            }
+            ComponentKind::VacuumSwitch { threshold_bar, .. } => {
+                range("threshold_bar", *threshold_bar, 0.01, 0.99)
+            }
+            ComponentKind::Orifice { diameter_mm, .. } => {
+                range("diameter_mm", *diameter_mm, 0.05, 50.0)
+            }
+            ComponentKind::DoubleFlowControl {
+                opening_12_pct,
+                opening_21_pct,
+            } => {
+                range("opening_12_pct", *opening_12_pct, 0.0, 100.0)?;
+                range("opening_21_pct", *opening_21_pct, 0.0, 100.0)
+            }
+            ComponentKind::PressureControlValve { set_bar, .. } => {
+                range("set_bar", *set_bar, 0.0, 16.0)
+            }
+            ComponentKind::ShutOffValve { .. } => Ok(()),
             ComponentKind::SemiRotaryActuator {
                 swing_deg,
                 displacement_cm3,
@@ -858,6 +1189,7 @@ impl ComponentKind {
                 spring_n,
                 marks,
                 options,
+                ..
             } => {
                 cylinder(*bore_mm, *rod_mm, *stroke_mm, *load_kg)?;
                 validate_marks(marks, *stroke_mm)?;

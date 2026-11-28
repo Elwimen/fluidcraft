@@ -35,7 +35,8 @@ fn set_c(edges: &mut [Edge], e: usize, c: f64) {
 pub(crate) struct Regulator {
     pub out: usize,
     pub feed: usize,
-    pub relief: usize,
+    /// Vent of a relieving regulator.
+    pub relief: Option<usize>,
     pub set: f64,
 }
 
@@ -47,11 +48,13 @@ impl Regulator {
             self.feed,
             C_REGULATOR * (error / BAND).clamp(0.0, 1.0),
         );
-        set_c(
-            edges,
-            self.relief,
-            C_RELIEF * ((-error - RELIEF_OFFSET) / BAND).clamp(0.0, 1.0),
-        );
+        if let Some(relief) = self.relief {
+            set_c(
+                edges,
+                relief,
+                C_RELIEF * ((-error - RELIEF_OFFSET) / BAND).clamp(0.0, 1.0),
+            );
+        }
     }
 }
 
@@ -100,12 +103,15 @@ impl QuickExhaust {
     }
 }
 
-/// Check valve that a pilot signal also opens backwards (2 → 1).
+/// Check valve with a pilot: pilot to open adds a reverse path (2 → 1); pilot to close
+/// shuts the forward path.
 pub(crate) struct PilotedCheck {
     pub pilot: usize,
-    pub reverse: usize,
+    /// The reverse edge (pilot to open) or the forward check edge (pilot to close).
+    pub edge: usize,
+    pub closes: bool,
     pub threshold: f64,
-    pub open: bool,
+    pub piloted: bool,
     pub c: f64,
 }
 
@@ -113,11 +119,12 @@ impl PilotedCheck {
     pub fn update(&mut self, nodes: &[Node], edges: &mut [Edge]) {
         let p = gauge(nodes, self.pilot);
         if p > self.threshold {
-            self.open = true;
+            self.piloted = true;
         } else if p < self.threshold - PILOT_HYSTERESIS {
-            self.open = false;
+            self.piloted = false;
         }
-        set_c(edges, self.reverse, if self.open { self.c } else { 0.0 });
+        let open = self.piloted != self.closes;
+        set_c(edges, self.edge, if open { self.c } else { 0.0 });
     }
 }
 
@@ -183,5 +190,123 @@ impl Motor {
                 node.p = (node.p + sign * dm * R_AIR * T_AIR / node.v).max(1_000.0);
             }
         }
+    }
+}
+
+/// Supply pressure at which an ejector reaches its rated vacuum, Pa (gauge).
+const EJECTOR_RATED: f64 = 5.0e5;
+pub(crate) const C_EJECTOR: f64 = 0.5e-8;
+pub(crate) const C_EJECTOR_SUPPLY: f64 = 0.15e-8;
+
+/// Vacuum generator: supply air through the nozzle entrains air from port V. Modelled as a
+/// sink whose pressure falls with supply pressure, down to the rated vacuum; with no supply
+/// the vacuum port breathes back through the nozzle.
+pub(crate) struct Ejector {
+    pub supply: usize,
+    /// Fixed-pressure node standing for the suction side of the nozzle.
+    pub sink: usize,
+    pub edge: usize,
+    pub max_vacuum: f64,
+}
+
+impl Ejector {
+    pub fn update(&self, nodes: &mut [Node], edges: &mut [Edge]) {
+        let drive = (gauge(nodes, self.supply) / EJECTOR_RATED).clamp(0.0, 1.0);
+        if let Some(n) = nodes.get_mut(self.sink) {
+            n.p = P_ATM - self.max_vacuum * drive;
+        }
+        set_c(edges, self.edge, C_EJECTOR * (0.3 + 0.7 * drive));
+    }
+}
+
+/// Suction cup: open, it leaks freely; with a workpiece on it, it seals and holds the part
+/// while the vacuum force exceeds its weight.
+pub(crate) struct Cup {
+    pub chamber: usize,
+    pub leak: usize,
+    pub area: f64,
+    pub weight: f64,
+    pub part: bool,
+    pub pressed: bool,
+}
+
+pub(crate) const C_CUP_OPEN: f64 = 1.0e-8;
+const C_CUP_SEALED: f64 = 1.0e-12;
+
+impl Cup {
+    pub fn set_pressed(&mut self, pressed: bool) {
+        if pressed && !self.pressed {
+            self.part = !self.part;
+        }
+        self.pressed = pressed;
+    }
+
+    pub fn update(&self, edges: &mut [Edge]) {
+        set_c(
+            edges,
+            self.leak,
+            if self.part { C_CUP_SEALED } else { C_CUP_OPEN },
+        );
+    }
+
+    pub fn vacuum_bar(&self, nodes: &[Node]) -> f64 {
+        -gauge(nodes, self.chamber) / 1.0e5
+    }
+
+    pub fn holding(&self, nodes: &[Node]) -> bool {
+        self.part && -gauge(nodes, self.chamber) * self.area > self.weight
+    }
+}
+
+/// Fluidic muscle: a braided hose that shortens and pulls as it is pressurised. Pulling
+/// force falls from its maximum at rest to zero at full contraction (a quarter of its
+/// length); the hose volume grows as it contracts.
+pub(crate) struct Muscle {
+    pub chamber: usize,
+    /// Pulling force per pascal at rest, m².
+    pub k: f64,
+    pub max_contraction: f64,
+    pub v0: f64,
+    pub mass: f64,
+    pub weight: f64,
+    pub x: f64,
+    pub v: f64,
+}
+
+impl Muscle {
+    fn volume(&self, x: f64) -> f64 {
+        self.v0 * (1.0 + 0.5 * x / self.max_contraction)
+    }
+
+    pub fn update(&mut self, dt: f64, nodes: &mut [Node]) {
+        let p = gauge(nodes, self.chamber).max(0.0);
+        let pull = self.k * p * (1.0 - self.x / self.max_contraction).max(0.0);
+        let drive = pull - self.weight;
+        let friction = 2.0 + 0.02 * self.k * 6.0e5;
+        let force = if self.v.abs() < 1e-4 {
+            if drive.abs() <= friction {
+                0.0
+            } else {
+                drive - friction * drive.signum()
+            }
+        } else {
+            drive - friction * self.v.signum() - 200.0 * self.v
+        };
+        let mut v = self.v + dt * force / self.mass.max(0.01);
+        let mut x = self.x + dt * v;
+        if x <= 0.0 {
+            x = 0.0;
+            v = v.max(0.0);
+        } else if x >= self.max_contraction {
+            x = self.max_contraction;
+            v = v.min(0.0);
+        }
+        let (old, new) = (self.volume(self.x), self.volume(x));
+        if let Some(n) = nodes.get_mut(self.chamber) {
+            n.p *= old / new;
+            n.v = new;
+        }
+        self.x = x;
+        self.v = v;
     }
 }

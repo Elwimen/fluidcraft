@@ -199,6 +199,16 @@ pub enum PartView {
     Flow {
         l_min: f64,
     },
+    /// Suction cup: vacuum (bar below atmosphere), workpiece present, and held.
+    Cup {
+        vacuum_bar: f64,
+        part: bool,
+        holding: bool,
+    },
+    /// Shut-off valve: open or closed.
+    Open {
+        open: bool,
+    },
     /// Air motor speed and shaft angle (rad).
     Motor {
         rpm: f64,
@@ -534,7 +544,7 @@ impl Simulation {
             }
         }
         for (_, part) in &mut self.parts {
-            part.update_mechanics(dt, &mut self.nodes);
+            part.update_mechanics(dt, &mut self.nodes, &mut self.edges);
         }
         self.time += dt;
         if self.time >= self.next_sample {

@@ -755,6 +755,7 @@ fn regulator_holds_its_set_pressure_and_relieves_above_it() {
     let r = b.add(ComponentKind::PressureRegulator {
         set_bar: 3.0,
         service_unit: false,
+        relieving: true,
     });
     let g = b.add(ComponentKind::PressureGauge);
     b.connect(s, 0, r, 0);
@@ -767,7 +768,8 @@ fn regulator_holds_its_set_pressure_and_relieves_above_it() {
         r,
         &ComponentKind::PressureRegulator {
             set_bar: 1.5,
-            service_unit: false
+            service_unit: false,
+            relieving: true
         }
     ));
     run(&mut sim, 1.0);
@@ -855,6 +857,7 @@ fn piloted_check_valve_holds_the_cylinder_until_piloted() {
     let check = b.add(ComponentKind::PilotedCheckValve {
         crack_bar: 0.1,
         pilot_bar: 1.8,
+        pilot_closes: false,
     });
     let c = b.add(ComponentKind::single_acting(50.0));
     b.connect(s, 0, v, 0);
@@ -1027,4 +1030,313 @@ fn crossing_lines_do_not_connect() {
     run(&mut sim, 0.2);
     assert!(gauge(&sim, g1) > 5.0);
     assert!(gauge(&sim, g2).abs() < 0.01);
+}
+
+#[test]
+fn ejector_and_suction_cup_hold_a_part_and_the_vacuum_switch_sees_it() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::push_button(Ways::W32));
+    let ejector = b.add(ComponentKind::VacuumGenerator {
+        max_vacuum_bar: 0.85,
+    });
+    let cup = b.add(ComponentKind::SuctionCup {
+        diameter_mm: 30.0,
+        load_kg: 1.0,
+    });
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let switch = b.add(ComponentKind::VacuumSwitch {
+        normally_closed: false,
+        threshold_bar: 0.5,
+    });
+    let lamp = b.add(ComponentKind::Lamp);
+    b.connect(s, 0, v, 0);
+    b.connect(v, 1, ejector, 0);
+    b.connect(ejector, 2, cup, 0);
+    b.connect(ejector, 2, switch, 2);
+    b.connect(plus, 0, switch, 0);
+    b.connect(switch, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    let cup_view = |sim: &Simulation| match sim.view(cup) {
+        PartView::Cup {
+            vacuum_bar,
+            part,
+            holding,
+        } => (vacuum_bar, part, holding),
+        other => panic!("{other:?}"),
+    };
+    let mut sim = b.sim();
+    sim.set_pressed(v, true, true);
+    run(&mut sim, 0.5);
+    let (open_vacuum, part, _) = cup_view(&sim);
+    assert!(
+        !part && open_vacuum < 0.3,
+        "an open cup leaks: {open_vacuum}"
+    );
+    // Put a workpiece on the cup.
+    click(&mut sim, cup);
+    run(&mut sim, 0.5);
+    let (vacuum, part, holding) = cup_view(&sim);
+    assert!(part && holding, "{vacuum} bar");
+    assert!(vacuum > 0.6, "{vacuum}");
+    assert!(energized(&sim, lamp), "vacuum switch");
+    assert!(sim.leak_l_per_min() < 0.5, "exhaust air is not a leak");
+    // Supply off: the vacuum breaks down and the part drops.
+    sim.set_pressed(v, true, false);
+    run(&mut sim, 1.0);
+    let (vacuum, _, holding) = cup_view(&sim);
+    assert!(!holding && vacuum < 0.2, "{vacuum}");
+}
+
+#[test]
+fn spring_extended_cylinder_retracts_on_air() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::push_button(Ways::W32));
+    let mut kind = ComponentKind::single_acting(50.0);
+    if let ComponentKind::SingleActingCylinder { spring_extends, .. } = &mut kind {
+        *spring_extends = true;
+    }
+    let c = b.add(kind);
+    b.connect(s, 0, v, 0);
+    b.connect(v, 1, c, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.2);
+    assert_eq!(position(&sim, c), 1.0, "rests extended");
+    sim.set_pressed(v, true, true);
+    assert!(time_until(&mut sim, 2.0, |s| position(s, c) <= 0.0).is_finite());
+    sim.set_pressed(v, true, false);
+    assert!(time_until(&mut sim, 3.0, |s| position(s, c) >= 1.0).is_finite());
+}
+
+#[test]
+fn multi_position_cylinder_reaches_four_positions() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v1 = b.valve(ValveSpec::lever_detent(Ways::W52));
+    let v2 = b.valve(ValveSpec::lever_detent(Ways::W52));
+    let c = b.add(ComponentKind::MultiPositionCylinder {
+        bore_mm: 20.0,
+        stroke1_mm: 50.0,
+        stroke2_mm: 100.0,
+        load_kg: 0.5,
+    });
+    for (v, a, bb) in [(v1, 0, 1), (v2, 2, 3)] {
+        b.connect(s, 0, v, 0);
+        b.connect(v, 3, c, a);
+        b.connect(v, 1, c, bb);
+    }
+    let mut sim = b.sim();
+    run(&mut sim, 0.5);
+    assert!(position(&sim, c) < 0.01);
+    click(&mut sim, v1);
+    run(&mut sim, 1.0);
+    assert!(
+        (position(&sim, c) - 1.0 / 3.0).abs() < 0.02,
+        "{}",
+        position(&sim, c)
+    );
+    click(&mut sim, v2);
+    run(&mut sim, 1.0);
+    assert!(position(&sim, c) > 0.99);
+    click(&mut sim, v1);
+    run(&mut sim, 1.0);
+    assert!(
+        (position(&sim, c) - 2.0 / 3.0).abs() < 0.02,
+        "{}",
+        position(&sim, c)
+    );
+}
+
+#[test]
+fn rodless_cylinder_is_equally_fast_both_ways() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::lever_detent(Ways::W52));
+    let mut kind = ComponentKind::cylinder(25.0, 10.0, 200.0, 1.0);
+    if let ComponentKind::DoubleActingCylinder { rodless, .. } = &mut kind {
+        *rodless = true;
+    }
+    let c = b.add(kind);
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, c, 0);
+    b.connect(v, 1, c, 1);
+    let mut sim = b.sim();
+    run(&mut sim, 0.3);
+    click(&mut sim, v);
+    let out = time_until(&mut sim, 5.0, |s| position(s, c) >= 1.0);
+    click(&mut sim, v);
+    let back = time_until(&mut sim, 5.0, |s| position(s, c) <= 0.0);
+    assert!(
+        (out - back).abs() < 0.25 * out.max(back),
+        "out {out} back {back}"
+    );
+}
+
+#[test]
+fn fluidic_muscle_contracts_less_under_a_heavier_load() {
+    let contraction = |load_kg: f64| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let v = b.valve(ValveSpec::push_button(Ways::W32));
+        let m = b.add(ComponentKind::FluidicMuscle {
+            diameter_mm: 20.0,
+            length_mm: 200.0,
+            load_kg,
+        });
+        b.connect(s, 0, v, 0);
+        b.connect(v, 1, m, 0);
+        let mut sim = b.sim();
+        sim.set_pressed(v, true, true);
+        run(&mut sim, 2.0);
+        position(&sim, m)
+    };
+    let light = contraction(5.0);
+    let heavy = contraction(100.0);
+    assert!(light > 0.8, "{light}");
+    assert!(
+        heavy < light - 0.2 && heavy > 0.0,
+        "light {light} heavy {heavy}"
+    );
+}
+
+#[test]
+fn orifice_shut_off_and_double_flow_control_restrict_as_set() {
+    let rise = |kind: ComponentKind, toggle: bool| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let r = b.add(kind);
+        let g = b.add(ComponentKind::PressureGauge);
+        let tank = b.add(ComponentKind::Reservoir { volume_l: 0.1 });
+        b.connect(s, 0, r, 0);
+        b.connect(r, 1, tank, 0);
+        b.connect(tank, 1, g, 0);
+        let mut sim = b.sim();
+        if toggle {
+            click(&mut sim, r);
+        }
+        time_until(&mut sim, 10.0, |s| gauge(s, g) >= 3.0)
+    };
+    let wide = rise(
+        ComponentKind::Orifice {
+            diameter_mm: 3.0,
+            nozzle: false,
+        },
+        false,
+    );
+    let narrow = rise(
+        ComponentKind::Orifice {
+            diameter_mm: 0.5,
+            nozzle: false,
+        },
+        false,
+    );
+    assert!(narrow > 5.0 * wide, "{wide} {narrow}");
+    let closed = rise(ComponentKind::ShutOffValve { open: false }, false);
+    let opened = rise(ComponentKind::ShutOffValve { open: false }, true);
+    assert!(
+        closed.is_infinite() && opened.is_finite(),
+        "{closed} {opened}"
+    );
+    let forward_slow = rise(
+        ComponentKind::DoubleFlowControl {
+            opening_12_pct: 5.0,
+            opening_21_pct: 100.0,
+        },
+        false,
+    );
+    let forward_fast = rise(
+        ComponentKind::DoubleFlowControl {
+            opening_12_pct: 100.0,
+            opening_21_pct: 5.0,
+        },
+        false,
+    );
+    assert!(
+        forward_slow > 4.0 * forward_fast,
+        "{forward_slow} {forward_fast}"
+    );
+}
+
+#[test]
+fn pilot_to_close_check_valve_stops_the_flow() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let pilot = b.valve(ValveSpec::push_button(Ways::W32));
+    let check = b.add(ComponentKind::PilotedCheckValve {
+        crack_bar: 0.1,
+        pilot_bar: 1.8,
+        pilot_closes: true,
+    });
+    let tank = b.add(ComponentKind::Reservoir { volume_l: 1.0 });
+    let g = b.add(ComponentKind::PressureGauge);
+    b.connect(s, 0, pilot, 0);
+    b.connect(pilot, 1, check, 2);
+    b.connect(s, 0, check, 0);
+    b.connect(check, 1, tank, 0);
+    b.connect(tank, 1, g, 0);
+    let mut sim = b.sim();
+    sim.set_pressed(pilot, true, true);
+    run(&mut sim, 0.5);
+    assert!(
+        gauge(&sim, g) < 0.05,
+        "closed by the pilot: {}",
+        gauge(&sim, g)
+    );
+    sim.set_pressed(pilot, true, false);
+    run(&mut sim, 3.0);
+    assert!(gauge(&sim, g) > 3.0, "{}", gauge(&sim, g));
+}
+
+#[test]
+fn non_relieving_regulator_and_pressure_control_valves() {
+    // A non-relieving regulator does not vent an outlet pushed above its setting.
+    let outlet_after_turn_down = |relieving: bool| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let r = b.add(ComponentKind::PressureRegulator {
+            set_bar: 4.0,
+            service_unit: false,
+            relieving,
+        });
+        let tank = b.add(ComponentKind::Reservoir { volume_l: 0.2 });
+        let g = b.add(ComponentKind::PressureGauge);
+        b.connect(s, 0, r, 0);
+        b.connect(r, 1, tank, 0);
+        b.connect(tank, 1, g, 0);
+        let mut sim = b.sim();
+        run(&mut sim, 2.0);
+        sim.retune(
+            r,
+            &ComponentKind::PressureRegulator {
+                set_bar: 2.0,
+                service_unit: false,
+                relieving,
+            },
+        );
+        run(&mut sim, 2.0);
+        gauge(&sim, g)
+    };
+    assert!(outlet_after_turn_down(true) < 2.4);
+    assert!(outlet_after_turn_down(false) > 3.7);
+    // Opening pressure-control valve: nothing passes until the inlet exceeds the setting.
+    let downstream = |supply_bar: f64| {
+        let mut b = Bench::new();
+        let s = b.add(ComponentKind::supply(supply_bar));
+        let pcv = b.add(ComponentKind::PressureControlValve {
+            set_bar: 4.0,
+            opening: true,
+        });
+        let tank = b.add(ComponentKind::Reservoir { volume_l: 0.1 });
+        let g = b.add(ComponentKind::PressureGauge);
+        b.connect(s, 0, pcv, 0);
+        b.connect(pcv, 1, tank, 0);
+        b.connect(tank, 1, g, 0);
+        let mut sim = b.sim();
+        run(&mut sim, 2.0);
+        gauge(&sim, g)
+    };
+    assert!(downstream(3.0) < 0.05);
+    assert!(downstream(6.0) > 1.0);
 }

@@ -287,6 +287,48 @@ fn reservoir_delay() -> Document {
     b.doc
 }
 
+/// Vacuum: an ejector holds a workpiece on a suction cup; a vacuum switch confirms it.
+fn vacuum_gripper() -> Document {
+    let mut b = Builder::new("Vacuum gripper with a vacuum switch");
+    let ejector = b.add(
+        ComponentKind::VacuumGenerator {
+            max_vacuum_bar: 0.85,
+        },
+        200.0,
+        80.0,
+    );
+    let cup = b.add(
+        ComponentKind::SuctionCup {
+            diameter_mm: 40.0,
+            load_kg: 2.0,
+        },
+        200.0,
+        190.0,
+    );
+    let lever = b.valve(ValveSpec::lever_detent(Ways::W32), 110.0, 300.0);
+    let supply = b.add(ComponentKind::supply(6.0), 120.0, 380.0);
+    let switch = b.add(
+        ComponentKind::VacuumSwitch {
+            normally_closed: false,
+            threshold_bar: 0.6,
+        },
+        420.0,
+        150.0,
+    );
+    let plus = b.add(ComponentKind::ElectricSupply, 420.0, 60.0);
+    let lamp = b.add(ComponentKind::Lamp, 420.0, 240.0);
+    let zero = b.add(ComponentKind::ElectricGround, 420.0, 310.0);
+    b.label(lever, "Grip");
+    b.wire(supply, 0, lever, 0);
+    b.wire(lever, 1, ejector, 0);
+    b.wire(ejector, 2, cup, 0);
+    b.wire(ejector, 2, switch, 2);
+    b.wire(plus, 0, switch, 0);
+    b.wire(switch, 1, lamp, 0);
+    b.wire(lamp, 1, zero, 0);
+    b.doc
+}
+
 /// Every library component on one sheet, by category.
 fn overview() -> Document {
     let mut b = Builder::new("Component overview");
@@ -318,6 +360,7 @@ pub fn all() -> Vec<(&'static str, Document)> {
         ("Automatic reciprocation", reciprocation()),
         ("Electro-pneumatic start / stop", electro_start_stop()),
         ("Time delay with a reservoir", reservoir_delay()),
+        ("Vacuum gripper", vacuum_gripper()),
         ("Component overview", overview()),
     ]
 }

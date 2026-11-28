@@ -14,6 +14,8 @@ pub struct Theme {
     pub port_open: Color32,
     pub line_idle: Color32,
     pub line_live: Color32,
+    /// Lines under vacuum.
+    pub line_vacuum: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     pub warn: Color32,
@@ -40,6 +42,7 @@ impl Theme {
                 port_open: Color32::from_rgb(0xe0, 0x6c, 0x5a),
                 line_idle: Color32::from_rgb(0x6c, 0x7a, 0x8a),
                 line_live: Color32::from_rgb(0x4e, 0xa1, 0xff),
+                line_vacuum: Color32::from_rgb(0x3f, 0xc1, 0x8c),
                 text: Color32::from_rgb(0xd8, 0xdc, 0xe2),
                 text_dim: Color32::from_rgb(0x8a, 0x93, 0x9e),
                 warn: Color32::from_rgb(0xf0, 0x8a, 0x4b),
@@ -61,6 +64,7 @@ impl Theme {
                 port_open: Color32::from_rgb(0xc0, 0x3a, 0x2b),
                 line_idle: Color32::from_rgb(0x7d, 0x93, 0xab),
                 line_live: Color32::from_rgb(0x15, 0x5e, 0xc8),
+                line_vacuum: Color32::from_rgb(0x0f, 0x8a, 0x5a),
                 text: Color32::from_rgb(0x1e, 0x23, 0x2a),
                 text_dim: Color32::from_rgb(0x6b, 0x74, 0x80),
                 warn: Color32::from_rgb(0xb3, 0x4d, 0x00),
@@ -75,6 +79,11 @@ impl Theme {
 
     /// Line colour for a gauge pressure in bar: idle at 0, full live colour from 6 bar.
     pub fn pressure(&self, bar: f64) -> Color32 {
+        if bar < -0.05 {
+            // Vacuum: towards the vacuum colour as it deepens to -0.9 bar.
+            let t = (0.35 + 0.65 * (-bar / 0.9)).clamp(0.0, 1.0) as f32;
+            return lerp(self.line_idle, self.line_vacuum, t);
+        }
         if bar < 0.05 {
             return self.line_idle;
         }

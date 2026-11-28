@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use fluidcraft_model::{Actuator, ComponentKind, Exhaust, PortRole, ValveSpec};
 
 use crate::pneumatic::{
-    C_MOTOR_LEAK, C_QUICK_IN, Motor, PilotedCheck, QuickExhaust, Regulator, Relief,
+    C_CUP_OPEN, C_EJECTOR_SUPPLY, C_MOTOR_LEAK, C_QUICK_IN, Cup, Ejector, Motor, Muscle,
+    PilotedCheck, QuickExhaust, Regulator, Relief,
 };
 use crate::{ATM, Edge, Node, P_ATM, PartView};
 use fluidcraft_model::valve::DEFAULT_FLOW_L_MIN;
@@ -97,6 +98,20 @@ pub(crate) enum Part {
         edge: usize,
     },
     Motor(Motor),
+    /// Multi-position cylinder: two cylinders whose strokes add up.
+    Multi(Box<(Cylinder, Cylinder)>),
+    Muscle(Muscle),
+    Ejector(Ejector),
+    Cup(Cup),
+    ShutOff {
+        edge: usize,
+        open: bool,
+        pressed: bool,
+    },
+    DoubleRestriction {
+        a: usize,
+        b: usize,
+    },
 }
 
 /// Inputs on one side of a valve.
@@ -196,10 +211,12 @@ pub(crate) struct Logic {
 }
 
 pub(crate) struct Cylinder {
-    chamber_a: usize,
+    chamber_a: Option<usize>,
     chamber_b: Option<usize>,
-    edge_a: usize,
+    edge_a: Option<usize>,
     edge_b: Option<usize>,
+    /// Return spring: -1 retracts (pushes against extension), +1 extends, 0 none.
+    spring_sign: f64,
     /// Pressure areas on each side, and the rod cross-sections exposed to atmosphere.
     area_a: f64,
     area_b: f64,
@@ -291,6 +308,7 @@ const DELAY_VOLUME: f64 = 0.1e-3;
 /// Switching pressure of a time-delay valve, bar.
 const DELAY_SWITCH_BAR: f64 = 3.0;
 const C_METER: f64 = 3.0e-8;
+const C_SHUTOFF: f64 = 2.0e-8;
 
 fn cylinder_spec(
     bore_mm: f64,
@@ -358,14 +376,22 @@ impl Part {
                 spring_n,
                 marks: m,
                 options,
+                spring_extends,
             } => {
                 let mut spec = cylinder_spec(*bore_mm, *rod_mm, *stroke_mm, *load_kg, options);
                 spec.spring = *spring_n;
+                spec.spring_extends = *spring_extends;
                 spec.marks = m
                     .iter()
                     .map(|m| (labels.marks.id(&m.label), m.position_mm / 1000.0))
                     .collect();
-                Part::Cylinder(Cylinder::build(spec, port(ports, 0), None, nodes, edges))
+                // Air works on the cap side, or on the rod side when the spring extends it.
+                let (a, b) = if *spring_extends {
+                    (None, Some(port(ports, 0)))
+                } else {
+                    (Some(port(ports, 0)), None)
+                };
+                Part::Cylinder(Cylinder::build(spec, a, b, nodes, edges))
             }
             ComponentKind::DoubleActingCylinder {
                 bore_mm,
@@ -375,16 +401,18 @@ impl Part {
                 marks: m,
                 options,
                 through_rod,
+                rodless,
             } => {
                 let mut spec = cylinder_spec(*bore_mm, *rod_mm, *stroke_mm, *load_kg, options);
                 spec.through_rod = *through_rod;
+                spec.rodless = *rodless;
                 spec.marks = m
                     .iter()
                     .map(|m| (labels.marks.id(&m.label), m.position_mm / 1000.0))
                     .collect();
                 Part::Cylinder(Cylinder::build(
                     spec,
-                    port(ports, 0),
+                    Some(port(ports, 0)),
                     Some(port(ports, 1)),
                     nodes,
                     edges,
@@ -405,7 +433,7 @@ impl Part {
                 spec.rotary = Some((area, mass));
                 Part::Cylinder(Cylinder::build(
                     spec,
-                    port(ports, 0),
+                    Some(port(ports, 0)),
                     Some(port(ports, 1)),
                     nodes,
                     edges,
@@ -431,32 +459,194 @@ impl Part {
             ComponentKind::PilotedCheckValve {
                 crack_bar,
                 pilot_bar,
+                pilot_closes,
             } => {
                 let (p1, p2) = (port(ports, 0), port(ports, 1));
                 let mut check = Edge::new(p1, p2, C_CHECK);
                 check.check = Some(crack_bar * 1.0e5);
-                push(edges, check);
-                let reverse = push(edges, Edge::new(p2, p1, 0.0));
+                let forward = push(edges, check);
+                // Pilot to open adds a reverse path; pilot to close shuts the forward one.
+                let edge = if *pilot_closes {
+                    forward
+                } else {
+                    push(edges, Edge::new(p2, p1, 0.0))
+                };
                 Part::PilotedCheck(PilotedCheck {
                     pilot: port(ports, 2),
-                    reverse,
+                    edge,
+                    closes: *pilot_closes,
                     threshold: pilot_bar * 1.0e5,
-                    open: false,
+                    piloted: false,
                     c: C_CHECK,
                 })
             }
-            ComponentKind::PressureRegulator { set_bar, .. } => {
+            ComponentKind::PressureRegulator {
+                set_bar, relieving, ..
+            } => {
                 let (p1, p2) = (port(ports, 0), port(ports, 1));
                 let feed = push(edges, Edge::new(p1, p2, 0.0));
-                let mut relief = Edge::new(p2, ATM, 0.0);
-                relief.vents = true;
-                let relief = push(edges, relief);
+                let relief = relieving.then(|| {
+                    let mut relief = Edge::new(p2, ATM, 0.0);
+                    relief.vents = true;
+                    push(edges, relief)
+                });
                 Part::Regulator(Regulator {
                     out: p2,
                     feed,
                     relief,
                     set: set_bar * 1.0e5,
                 })
+            }
+            ComponentKind::PressureControlValve { set_bar, opening } => {
+                let (p1, p2) = (port(ports, 0), port(ports, 1));
+                let edge = push(edges, Edge::new(p1, p2, 0.0));
+                if *opening {
+                    // Sequence function: like a relief valve that discharges into port 2.
+                    Part::Relief(Relief {
+                        inlet: p1,
+                        edge,
+                        set: set_bar * 1.0e5,
+                    })
+                } else {
+                    Part::Regulator(Regulator {
+                        out: p2,
+                        feed: edge,
+                        relief: None,
+                        set: set_bar * 1.0e5,
+                    })
+                }
+            }
+            ComponentKind::MultiPositionCylinder {
+                bore_mm,
+                stroke1_mm,
+                stroke2_mm,
+                load_kg,
+            } => {
+                let half = load_kg / 2.0;
+                let first = CylinderSpec::new(
+                    bore_mm / 1000.0,
+                    bore_mm * 0.4 / 1000.0,
+                    stroke1_mm / 1000.0,
+                    half,
+                );
+                let second = CylinderSpec::new(
+                    bore_mm / 1000.0,
+                    bore_mm * 0.4 / 1000.0,
+                    stroke2_mm / 1000.0,
+                    half,
+                );
+                let c1 = Cylinder::build(
+                    first,
+                    Some(port(ports, 0)),
+                    Some(port(ports, 1)),
+                    nodes,
+                    edges,
+                );
+                let c2 = Cylinder::build(
+                    second,
+                    Some(port(ports, 2)),
+                    Some(port(ports, 3)),
+                    nodes,
+                    edges,
+                );
+                Part::Multi(Box::new((c1, c2)))
+            }
+            ComponentKind::FluidicMuscle {
+                diameter_mm,
+                length_mm,
+                load_kg,
+            } => {
+                let d = diameter_mm / 1000.0;
+                let length = length_mm / 1000.0;
+                let a0 = std::f64::consts::PI * d * d / 4.0;
+                let v0 = a0 * length;
+                nodes.push(Node::volume(v0));
+                let chamber = nodes.len() - 1;
+                push(edges, Edge::new(port(ports, 0), chamber, C_CYLINDER_PORT));
+                Part::Muscle(Muscle {
+                    chamber,
+                    k: 8.0 * a0,
+                    max_contraction: 0.25 * length,
+                    v0,
+                    mass: load_kg.max(0.0) + 0.1,
+                    weight: load_kg.max(0.0) * 9.81,
+                    x: 0.0,
+                    v: 0.0,
+                })
+            }
+            ComponentKind::VacuumGenerator { max_vacuum_bar } => {
+                let (supply, exhaust, vac) = (port(ports, 0), port(ports, 1), port(ports, 2));
+                let mut consumption = Edge::new(supply, exhaust, C_EJECTOR_SUPPLY);
+                consumption.vents = true;
+                push(edges, consumption);
+                nodes.push(Node::fixed(P_ATM));
+                let sink = nodes.len() - 1;
+                let mut suction = Edge::new(vac, sink, 0.0);
+                suction.vents = true;
+                Part::Ejector(Ejector {
+                    supply,
+                    sink,
+                    edge: push(edges, suction),
+                    max_vacuum: max_vacuum_bar * 1.0e5,
+                })
+            }
+            ComponentKind::SuctionCup {
+                diameter_mm,
+                load_kg,
+            } => {
+                let d = diameter_mm / 1000.0;
+                let area = std::f64::consts::PI * d * d / 4.0;
+                nodes.push(Node::volume(area * 0.005 + 0.2e-6));
+                let chamber = nodes.len() - 1;
+                push(edges, Edge::new(port(ports, 0), chamber, C_CYLINDER_PORT));
+                let mut leak = Edge::new(chamber, ATM, C_CUP_OPEN);
+                leak.vents = true;
+                Part::Cup(Cup {
+                    chamber,
+                    leak: push(edges, leak),
+                    area,
+                    weight: load_kg.max(0.0) * 9.81,
+                    part: false,
+                    pressed: false,
+                })
+            }
+            ComponentKind::Orifice { diameter_mm, .. } => {
+                let c = 0.126 * diameter_mm * diameter_mm * 1.0e-8;
+                push(edges, Edge::new(port(ports, 0), port(ports, 1), c));
+                Part::Static
+            }
+            ComponentKind::ShutOffValve { open } => {
+                let edge = push(
+                    edges,
+                    Edge::new(
+                        port(ports, 0),
+                        port(ports, 1),
+                        if *open { C_SHUTOFF } else { 0.0 },
+                    ),
+                );
+                Part::ShutOff {
+                    edge,
+                    open: *open,
+                    pressed: false,
+                }
+            }
+            ComponentKind::DoubleFlowControl {
+                opening_12_pct,
+                opening_21_pct,
+            } => {
+                let (p1, p2) = (port(ports, 0), port(ports, 1));
+                nodes.push(Node::volume(0.5e-6));
+                let mid = nodes.len() - 1;
+                // 1 -> 2 passes throttle a, then check valve b; 2 -> 1 the other way round.
+                let a = push(edges, Edge::new(p1, mid, throttle_c(*opening_12_pct)));
+                let mut free_a = Edge::new(mid, p1, C_CHECK);
+                free_a.check = Some(CHECK_CRACK);
+                push(edges, free_a);
+                let b = push(edges, Edge::new(p2, mid, throttle_c(*opening_21_pct)));
+                let mut free_b = Edge::new(mid, p2, C_CHECK);
+                free_b.check = Some(CHECK_CRACK);
+                push(edges, free_b);
+                Part::DoubleRestriction { a, b }
             }
             ComponentKind::PressureReliefValve { set_bar } => {
                 let inlet = port(ports, 0);
@@ -582,6 +772,7 @@ impl Part {
             | ComponentKind::ElectricGround
             | ComponentKind::Contact { .. }
             | ComponentKind::PressureSwitch { .. }
+            | ComponentKind::VacuumSwitch { .. }
             | ComponentKind::RelayCoil { .. }
             | ComponentKind::SolenoidCoil
             | ComponentKind::Lamp => Part::Static,
@@ -623,6 +814,42 @@ impl Part {
             }
             (Part::PilotedCheck(p), ComponentKind::PilotedCheckValve { pilot_bar, .. }) => {
                 p.threshold = pilot_bar * 1.0e5;
+                true
+            }
+            (Part::Regulator(r), ComponentKind::PressureControlValve { set_bar, .. }) => {
+                r.set = set_bar * 1.0e5;
+                true
+            }
+            (Part::Relief(r), ComponentKind::PressureControlValve { set_bar, .. }) => {
+                r.set = set_bar * 1.0e5;
+                true
+            }
+            (
+                Part::DoubleRestriction { a, b },
+                ComponentKind::DoubleFlowControl {
+                    opening_12_pct,
+                    opening_21_pct,
+                },
+            ) => {
+                if let Some(e) = edges.get_mut(*a) {
+                    e.c = throttle_c(*opening_12_pct);
+                }
+                if let Some(e) = edges.get_mut(*b) {
+                    e.c = throttle_c(*opening_21_pct);
+                }
+                true
+            }
+            (Part::Ejector(e), ComponentKind::VacuumGenerator { max_vacuum_bar }) => {
+                e.max_vacuum = max_vacuum_bar * 1.0e5;
+                true
+            }
+            (Part::Cup(c), ComponentKind::SuctionCup { load_kg, .. }) => {
+                c.weight = load_kg.max(0.0) * 9.81;
+                true
+            }
+            (Part::Muscle(m), ComponentKind::FluidicMuscle { load_kg, .. }) => {
+                m.weight = load_kg.max(0.0) * 9.81;
+                m.mass = load_kg.max(0.0) + 0.1;
                 true
             }
             (Part::Motor(m), ComponentKind::AirMotor { load_nm, .. }) => {
@@ -683,13 +910,24 @@ impl Part {
     pub fn manual_sides(&self) -> (bool, bool) {
         match self {
             Part::Valve(v) => (v.left.manual, v.right.manual),
+            Part::Cup(_) | Part::ShutOff { .. } => (true, false),
             _ => (false, false),
         }
     }
 
     pub fn set_pressed(&mut self, left: bool, pressed: bool) {
-        if let Part::Valve(v) = self {
-            v.set_pressed(left, pressed);
+        match self {
+            Part::Valve(v) => v.set_pressed(left, pressed),
+            Part::Cup(c) => c.set_pressed(pressed),
+            Part::ShutOff {
+                open, pressed: was, ..
+            } => {
+                if pressed && !*was {
+                    *open = !*open;
+                }
+                *was = pressed;
+            }
+            _ => {}
         }
     }
 
@@ -710,6 +948,25 @@ impl Part {
                 rpm: m.rpm(),
                 angle: m.angle,
             },
+            Part::Multi(pair) => {
+                let (a, b) = (&pair.0, &pair.1);
+                let total = (a.stroke + b.stroke).max(1e-6);
+                PartView::Cylinder {
+                    position: (a.x + b.x) / total,
+                    speed: a.v + b.v,
+                }
+            }
+            Part::Muscle(m) => PartView::Cylinder {
+                position: m.x / m.max_contraction.max(1e-6),
+                speed: m.v,
+            },
+            Part::Cup(c) => PartView::Cup {
+                vacuum_bar: c.vacuum_bar(nodes),
+                part: c.part,
+                holding: c.holding(nodes),
+            },
+            Part::ShutOff { open, .. } => PartView::Open { open: *open },
+            Part::Ejector(_) | Part::DoubleRestriction { .. } => PartView::None,
             Part::Gauge { node } => PartView::Gauge { bar: gauge(*node) },
             Part::Valve(v) | Part::Delay { valve: v, .. } => PartView::Valve {
                 spool: v.spool,
@@ -746,19 +1003,38 @@ impl Part {
             Part::Relief(r) => r.update(nodes, edges),
             Part::QuickExhaust(q) => q.update(nodes, edges),
             Part::PilotedCheck(p) => p.update(nodes, edges),
+            Part::Multi(pair) => {
+                pair.0.update_edges(edges);
+                pair.1.update_edges(edges);
+            }
+            Part::Cup(c) => c.update(edges),
+            Part::ShutOff { edge, open, .. } => {
+                if let Some(e) = edges.get_mut(*edge) {
+                    e.c = if *open { C_SHUTOFF } else { 0.0 };
+                }
+            }
             Part::Static
             | Part::Supply { .. }
             | Part::Restriction { .. }
             | Part::Gauge { .. }
             | Part::Meter { .. }
-            | Part::Motor(_) => {}
+            | Part::Motor(_)
+            | Part::Muscle(_)
+            | Part::Ejector(_)
+            | Part::DoubleRestriction { .. } => {}
         }
     }
 
-    pub fn update_mechanics(&mut self, dt: f64, nodes: &mut [Node]) {
+    pub fn update_mechanics(&mut self, dt: f64, nodes: &mut [Node], edges: &mut [Edge]) {
         match self {
             Part::Cylinder(c) => c.update(dt, nodes),
             Part::Motor(m) => m.update(dt, nodes),
+            Part::Multi(pair) => {
+                pair.0.update(dt, nodes);
+                pair.1.update(dt, nodes);
+            }
+            Part::Muscle(m) => m.update(dt, nodes),
+            Part::Ejector(e) => e.update(nodes, edges),
             _ => {}
         }
     }
@@ -974,6 +1250,8 @@ pub(crate) struct CylinderSpec {
     pub cushion_pct: f64,
     pub force: f64,
     pub through_rod: bool,
+    pub rodless: bool,
+    pub spring_extends: bool,
     /// A rotary actuator mapped onto the linear model: (piston area, equivalent mass).
     pub rotary: Option<(f64, f64)>,
 }
@@ -991,6 +1269,8 @@ impl CylinderSpec {
             cushion_pct: 10.0,
             force: 0.0,
             through_rod: false,
+            rodless: false,
+            spring_extends: false,
             rotary: None,
         }
     }
@@ -999,20 +1279,21 @@ impl CylinderSpec {
 impl Cylinder {
     fn build(
         s: CylinderSpec,
-        port_a: usize,
+        port_a: Option<usize>,
         port_b: Option<usize>,
         nodes: &mut Vec<Node>,
         edges: &mut Vec<Edge>,
     ) -> Self {
         let area = |d: f64| std::f64::consts::PI * d * d / 4.0;
         let stroke = s.stroke.max(1e-3);
+        let rod = if s.rodless {
+            0.0
+        } else {
+            s.rod.clamp(0.0, s.bore * 0.95)
+        };
         let (area_cap, area_rod, piston_mass) = match s.rotary {
             Some((a, _)) => (a.max(1e-7), 0.0, 0.05),
-            None => (
-                area(s.bore.max(1e-3)),
-                area(s.rod.clamp(0.0, s.bore * 0.95)),
-                0.05 + 4.0 * s.bore,
-            ),
+            None => (area(s.bore.max(1e-3)), area(rod), 0.05 + 4.0 * s.bore),
         };
         let annulus = (area_cap - area_rod).max(area_cap * 0.05);
         // A through rod takes the same area from both sides.
@@ -1021,12 +1302,22 @@ impl Cylinder {
         // Dead volume: a few millimetres of bore at each end plus the port.
         let dead_a = area_a * 0.003 + 0.3e-6;
         let dead_b = area_b * 0.003 + 0.3e-6;
-        nodes.push(Node::volume(dead_a));
-        let chamber_a = nodes.len() - 1;
-        let edge_a = push(edges, Edge::new(port_a, chamber_a, C_CYLINDER_PORT));
+        // A spring-extended cylinder starts out; everything else starts retracted.
+        let x0 = if s.spring_extends { stroke } else { 0.0 };
+        let (chamber_a, edge_a) = match port_a {
+            Some(pa) => {
+                nodes.push(Node::volume(dead_a + area_a * x0));
+                let ca = nodes.len() - 1;
+                (
+                    Some(ca),
+                    Some(push(edges, Edge::new(pa, ca, C_CYLINDER_PORT))),
+                )
+            }
+            None => (None, None),
+        };
         let (chamber_b, edge_b) = match port_b {
             Some(pb) => {
-                nodes.push(Node::volume(dead_b + area_b * stroke));
+                nodes.push(Node::volume(dead_b + area_b * (stroke - x0)));
                 let cb = nodes.len() - 1;
                 (
                     Some(cb),
@@ -1034,6 +1325,13 @@ impl Cylinder {
                 )
             }
             None => (None, None),
+        };
+        let spring_sign = if s.spring <= 0.0 {
+            0.0
+        } else if s.spring_extends {
+            1.0
+        } else {
+            -1.0
         };
         // Seal friction: a few percent of the force at 6 bar, at least 1 N.
         let coulomb = (0.03 * area_cap * 6.0e5).max(1.0);
@@ -1046,6 +1344,7 @@ impl Cylinder {
             chamber_b,
             edge_a,
             edge_b,
+            spring_sign,
             area_a,
             area_b,
             rod_a: area_cap - area_a,
@@ -1059,7 +1358,7 @@ impl Cylinder {
             viscous: 50.0 * area_cap / 3.14e-4,
             dead_a,
             dead_b,
-            x: 0.0,
+            x: x0,
             v: 0.0,
             marks: s.marks,
             cushion: s.cushion.clamp(0.0, stroke / 2.0),
@@ -1082,7 +1381,7 @@ impl Cylinder {
                 C_CYLINDER_PORT
             }
         };
-        if let Some(e) = edges.get_mut(self.edge_a) {
+        if let Some(e) = self.edge_a.and_then(|i| edges.get_mut(i)) {
             e.c = cushioned(self.x < self.cushion && self.v < 0.0);
         }
         if let Some(e) = self.edge_b.and_then(|i| edges.get_mut(i)) {
@@ -1091,16 +1390,19 @@ impl Cylinder {
     }
 
     fn update(&mut self, dt: f64, nodes: &mut [Node]) {
-        let pa = Self::pressure(nodes, self.chamber_a);
-        // Atmosphere acts on the rod ends; a single-acting cylinder's rod side vents.
+        // Atmosphere acts on the rod ends; the spring side of a single-acting cylinder vents.
+        let pa = self.chamber_a.map_or(P_ATM, |a| Self::pressure(nodes, a));
         let pb = self.chamber_b.map_or(P_ATM, |b| Self::pressure(nodes, b));
         let mut drive =
             pa * self.area_a + P_ATM * self.rod_a - pb * self.area_b - P_ATM * self.rod_b;
         drive -= self.force_n;
-        if self.chamber_b.is_none() {
-            // The return spring stiffens over the stroke.
-            drive -= self.spring_n * (1.0 + 0.5 * self.x / self.stroke);
-        }
+        // The spring stiffens as it is compressed.
+        let compressed = if self.spring_sign > 0.0 {
+            (self.stroke - self.x) / self.stroke
+        } else {
+            self.x / self.stroke
+        };
+        drive += self.spring_sign * self.spring_n * (1.0 + 0.5 * compressed);
         let force = if self.v.abs() < V_REST {
             if drive.abs() <= self.coulomb {
                 0.0
@@ -1127,7 +1429,7 @@ impl Cylinder {
         // Isothermal compression of the chambers by the piston movement.
         let va_old = self.dead_a + self.area_a * self.x;
         let va_new = self.dead_a + self.area_a * x;
-        if let Some(n) = nodes.get_mut(self.chamber_a) {
+        if let Some(n) = self.chamber_a.and_then(|a| nodes.get_mut(a)) {
             n.p *= va_old / va_new;
             n.v = va_new;
         }

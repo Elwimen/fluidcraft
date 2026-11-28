@@ -20,10 +20,17 @@ const RELAY_TIME: f64 = 0.005;
 const SWITCH_HYSTERESIS: f64 = 0.2e5;
 
 enum Operation {
-    Manual { latching: bool },
+    Manual {
+        latching: bool,
+    },
     Relay(usize),
     Limit(usize),
-    Pressure { node: usize, threshold: f64 },
+    /// Pressure (or, with `vacuum`, vacuum below atmosphere) above `threshold`, Pa.
+    Pressure {
+        node: usize,
+        threshold: f64,
+        vacuum: bool,
+    },
 }
 
 struct Contact {
@@ -146,6 +153,25 @@ impl Electric {
                         actuated: false,
                     });
                 }
+                ComponentKind::VacuumSwitch {
+                    normally_closed,
+                    threshold_bar,
+                } => e.contacts.push(Contact {
+                    id,
+                    nets,
+                    normally_closed: *normally_closed,
+                    operation: Operation::Pressure {
+                        node: node_of(PortRef {
+                            component: id,
+                            port: 2,
+                        }),
+                        threshold: threshold_bar * 1.0e5,
+                        vacuum: true,
+                    },
+                    pressed: false,
+                    latched: false,
+                    actuated: false,
+                }),
                 ComponentKind::PressureSwitch {
                     normally_closed,
                     threshold_bar,
@@ -159,6 +185,7 @@ impl Electric {
                             port: 2,
                         }),
                         threshold: threshold_bar * 1.0e5,
+                        vacuum: false,
                     },
                     pressed: false,
                     latched: false,
@@ -241,7 +268,8 @@ impl Electric {
     /// Change live settings (pressure switch threshold, relay delays).
     pub fn retune(&mut self, id: ComponentId, kind: &ComponentKind) -> bool {
         match kind {
-            ComponentKind::PressureSwitch { threshold_bar, .. } => {
+            ComponentKind::PressureSwitch { threshold_bar, .. }
+            | ComponentKind::VacuumSwitch { threshold_bar, .. } => {
                 let mut found = false;
                 for c in self.contacts.iter_mut().filter(|c| c.id == id) {
                     if let Operation::Pressure { threshold, .. } = &mut c.operation {
@@ -279,8 +307,13 @@ impl Electric {
                 Operation::Manual { .. } => c.pressed || c.latched,
                 Operation::Relay(l) => self.relay_closed.get(*l).copied().unwrap_or(false),
                 Operation::Limit(m) => marks.get(*m).copied().unwrap_or(false),
-                Operation::Pressure { node, threshold } => {
-                    let p = nodes.get(*node).map_or(0.0, |n| n.p - P_ATM);
+                Operation::Pressure {
+                    node,
+                    threshold,
+                    vacuum,
+                } => {
+                    let gauge = nodes.get(*node).map_or(0.0, |n| n.p - P_ATM);
+                    let p = if *vacuum { -gauge } else { gauge };
                     if c.actuated {
                         p > threshold - SWITCH_HYSTERESIS
                     } else {

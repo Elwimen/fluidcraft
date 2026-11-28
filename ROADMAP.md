@@ -18,7 +18,12 @@
       flow meter, semi-rotary actuator, air motor
 - [x] Adjustable: valve nominal flow, pilot switching pressure, check cracking pressure,
       compressor delivery, cylinder end cushions, external force, through rod
-- [ ] Vacuum (ejector, suction cup), pneumatic counter, proportional valves
+- [x] Vacuum: ejector, suction cup (click to place a workpiece), vacuum switch
+- [x] Spring-extend single-acting, rodless, multi-position cylinders; fluidic muscle
+- [x] Orifice, nozzle, shut-off valve, double one-way flow control, pilot-to-close check,
+      non-relieving regulator, 2-way pressure-control valves (opening / closing)
+- [ ] Supply conditioning symbols (filter, drain, dryer, lubricator, manifold), valve
+      groups (stepper modules, two-hand block), pneumatic counter, proportional valves
 - [x] Displacement-step diagram panel (cylinders, optionally valves; kept after stopping)
 - [x] Configurable directional valve: 2/2, 3/2, 4/2, 5/2, 5/3 (closed / exhausted /
       pressurised centre), actuators per side (pushbutton, lever, roller, pilot, spring),
