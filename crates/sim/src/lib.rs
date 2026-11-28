@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use fluidcraft_model::{ComponentId, Document, PortRef};
 
 pub use flow::mass_flow;
-use parts::Part;
+use parts::{Marks, Part};
 
 /// Atmospheric pressure, Pa.
 pub const P_ATM: f64 = 101_325.0;
@@ -88,6 +88,8 @@ pub(crate) struct Edge {
     pub b_crit: f64,
     /// `Some(cracking pressure)` makes this a check valve that only passes a → b.
     pub check: Option<f64>,
+    /// Flow to atmosphere here is a valve exhausting as designed, not a leak.
+    pub vents: bool,
 }
 
 impl Edge {
@@ -98,6 +100,7 @@ impl Edge {
             c,
             b_crit: 0.3,
             check: None,
+            vents: false,
         }
     }
 }
@@ -111,14 +114,57 @@ pub struct Simulation {
     time: f64,
     /// Mass flow currently escaping to atmosphere through open ports, kg/s.
     leak: f64,
+    /// Per mark id: is some cylinder rod at that mark this step.
+    marks_active: Vec<bool>,
+    history: History,
+    next_sample: f64,
+}
+
+/// Seconds between two samples of [`History`].
+pub const SAMPLE_INTERVAL: f64 = 0.005;
+/// Samples kept; older ones are dropped in blocks (about three minutes).
+pub const MAX_SAMPLES: usize = 36_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceKind {
+    /// Piston position, 0 (retracted) ..= 1 (extended).
+    Cylinder,
+    /// Spool position: 0 ..= 1, or -1 ..= 1 for a 3-position valve.
+    Valve { three_position: bool },
+}
+
+#[derive(Clone, Debug)]
+pub struct Trace {
+    pub id: ComponentId,
+    pub kind: TraceKind,
+    pub values: Vec<f32>,
+}
+
+/// Recorded positions of every cylinder and valve, for the displacement-step diagram.
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    pub times: Vec<f32>,
+    pub traces: Vec<Trace>,
+}
+
+impl History {
+    fn drop_oldest(&mut self, n: usize) {
+        let n = n.min(self.times.len());
+        self.times.drain(..n);
+        for t in &mut self.traces {
+            let k = n.min(t.values.len());
+            t.values.drain(..k);
+        }
+    }
 }
 
 /// What the UI shows for one component.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PartView {
-    /// Spool position 0 (rest, right box) ..= 1 (actuated, left box).
+    /// Spool: 0 (box b) ..= 1 (box a); with three positions -1 (b), 0 (centre), 1 (a).
     Valve {
         spool: f64,
+        three_position: bool,
     },
     /// Piston position as a fraction of the stroke, and its speed in m/s.
     Cylinder {
@@ -146,8 +192,12 @@ impl Simulation {
             port_node: HashMap::new(),
             time: 0.0,
             leak: 0.0,
+            marks_active: Vec::new(),
+            history: History::default(),
+            next_sample: 0.0,
         };
         sim.build_nets(doc);
+        let mut marks = Marks::default();
         for c in &doc.components {
             let ports: Vec<usize> = (0..c.port_count())
                 .map(|i| {
@@ -157,10 +207,49 @@ impl Simulation {
                     })
                 })
                 .collect();
-            let part = Part::build(&c.kind, &ports, &mut sim.nodes, &mut sim.edges);
+            let part = Part::build(&c.kind, &ports, &mut sim.nodes, &mut sim.edges, &mut marks);
+            let kind = match part.view(&sim.nodes) {
+                PartView::Cylinder { .. } => Some(TraceKind::Cylinder),
+                PartView::Valve { three_position, .. } => Some(TraceKind::Valve { three_position }),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                sim.history.traces.push(Trace {
+                    id: c.id,
+                    kind,
+                    values: Vec::new(),
+                });
+            }
             sim.parts.push((c.id, part));
         }
+        sim.marks_active = vec![false; marks.len()];
+        sim.record();
         sim
+    }
+
+    /// The recorded diagram data.
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    fn record(&mut self) {
+        if self.history.times.len() >= MAX_SAMPLES {
+            self.history.drop_oldest(MAX_SAMPLES / 4);
+        }
+        self.history.times.push(self.time as f32);
+        for t in &mut self.history.traces {
+            let v = self
+                .parts
+                .iter()
+                .find(|(id, _)| *id == t.id)
+                .map_or(0.0, |(_, p)| match p.view(&self.nodes) {
+                    PartView::Cylinder { position, .. } => position,
+                    PartView::Valve { spool, .. } => spool,
+                    _ => 0.0,
+                });
+            t.values.push(v as f32);
+        }
+        self.next_sample = self.time + SAMPLE_INTERVAL;
     }
 
     /// Group connected ports into nodes with a union-find over line endpoints.
@@ -226,7 +315,8 @@ impl Simulation {
         self.time
     }
 
-    /// Mass flow escaping through open ports, in standard litres per minute.
+    /// Mass flow escaping through open ports that are not exhausts, in standard litres per
+    /// minute: a sign of a forgotten line.
     pub fn leak_l_per_min(&self) -> f64 {
         self.leak / flow::RHO_ANR * 1000.0 * 60.0
     }
@@ -249,17 +339,25 @@ impl Simulation {
             .map_or(PartView::None, |(_, p)| p.view(&self.nodes))
     }
 
-    /// Press or release a pushbutton; click a lever (toggles on press).
-    pub fn set_pressed(&mut self, id: ComponentId, pressed: bool) {
+    /// Press or release the manual actuator on the `left` or right side of a valve. With a
+    /// detent a press latches that side (and releases the other); otherwise it acts while held.
+    pub fn set_pressed(&mut self, id: ComponentId, left: bool, pressed: bool) {
         if let Some((_, part)) = self.parts.iter_mut().find(|(cid, _)| *cid == id) {
-            part.set_pressed(pressed);
+            part.set_pressed(left, pressed);
         }
     }
 
-    pub fn is_manual(&self, id: ComponentId) -> bool {
+    /// Which sides of a component have manual actuators: (left, right).
+    pub fn manual_sides(&self, id: ComponentId) -> (bool, bool) {
         self.parts
             .iter()
-            .any(|(cid, p)| *cid == id && p.is_manual())
+            .find(|(cid, _)| *cid == id)
+            .map_or((false, false), |(_, p)| p.manual_sides())
+    }
+
+    pub fn is_manual(&self, id: ComponentId) -> bool {
+        let (l, r) = self.manual_sides(id);
+        l || r
     }
 
     /// Advance simulated time by `seconds` (clamped to [`MAX_ADVANCE`]).
@@ -274,8 +372,12 @@ impl Simulation {
     }
 
     fn step(&mut self, dt: f64) {
+        self.marks_active.iter_mut().for_each(|m| *m = false);
+        for (_, part) in &self.parts {
+            part.mark_activity(&mut self.marks_active);
+        }
         for (_, part) in &mut self.parts {
-            part.update_edges(dt, &self.nodes, &mut self.edges);
+            part.update_edges(dt, &self.nodes, &self.marks_active, &mut self.edges);
         }
         for n in &mut self.nodes {
             n.inflow = 0.0;
@@ -289,10 +391,12 @@ impl Simulation {
             if q == 0.0 {
                 continue;
             }
-            if e.b == ATM && q > 0.0 {
-                leak += q;
-            } else if e.a == ATM && q < 0.0 {
-                leak -= q;
+            if !e.vents {
+                if e.b == ATM && q > 0.0 {
+                    leak += q;
+                } else if e.a == ATM && q < 0.0 {
+                    leak -= q;
+                }
             }
             if let Some(n) = self.nodes.get_mut(e.a) {
                 n.inflow -= q;
@@ -311,6 +415,9 @@ impl Simulation {
             part.update_mechanics(dt, &mut self.nodes);
         }
         self.time += dt;
+        if self.time >= self.next_sample {
+            self.record();
+        }
     }
 }
 

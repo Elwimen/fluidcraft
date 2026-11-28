@@ -34,7 +34,7 @@ impl FluidApp {
         let hit = hover.map_or(Hit::Empty, |p| self.hit(&xf, p));
 
         if self.sim.is_some() {
-            self.simulation_input(ui, &response, hit);
+            self.simulation_input(ui, &response, &xf, hit);
         } else {
             self.edit_input(ui, &response, &xf, hit);
         }
@@ -261,27 +261,64 @@ impl FluidApp {
         }
     }
 
-    fn simulation_input(&mut self, ui: &Ui, response: &egui::Response, hit: Hit) {
-        let Some(s) = &mut self.sim else { return };
-        let (pressed, released) =
-            ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released()));
+    /// Which side of a valve the pointer is on: true for the left (box a) side. A valve with
+    /// manual actuators on one side only is operated from anywhere on it.
+    fn pressed_side(&self, xf: &Xf, id: ComponentId, screen: Pos2) -> bool {
+        let Some(s) = &self.sim else { return true };
+        match s.sim.manual_sides(id) {
+            (true, false) => return true,
+            (false, true) => return false,
+            _ => {}
+        }
+        let Some(c) = self.editor.doc.component(id) else {
+            return true;
+        };
+        let local = xf
+            .to_sheet(screen)
+            .sub(c.pos)
+            .rotated((4 - c.rotation % 4) % 4);
+        let mid = match &c.kind {
+            ComponentKind::Valve(v) => {
+                let lay = v.layout();
+                (lay.left_edge + lay.right_edge) / 2.0
+            }
+            _ => 0.0,
+        };
+        local.x < mid
+    }
+
+    fn simulation_input(&mut self, ui: &Ui, response: &egui::Response, xf: &Xf, hit: Hit) {
+        let (pressed, released, at) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.interact_pos(),
+            )
+        });
+        let manual = |app: &Self, id| app.sim.as_ref().is_some_and(|s| s.sim.is_manual(id));
         if pressed && response.hovered() {
-            if let Hit::Component(id) = hit
-                && s.sim.is_manual(id)
+            if let (Hit::Component(id), Some(at)) = (hit, at)
+                && manual(self, id)
             {
-                s.sim.set_pressed(id, true);
-                self.pressed = Some(id);
+                let left = self.pressed_side(xf, id, at);
+                if let Some(s) = &mut self.sim {
+                    s.sim.set_pressed(id, left, true);
+                }
+                self.pressed = Some((id, left));
                 return;
             }
             if response.hovered() {
                 self.drag = Drag::Pan;
             }
         }
-        if released && let Some(id) = self.pressed.take() {
-            s.sim.set_pressed(id, false);
+        if released
+            && let Some((id, left)) = self.pressed.take()
+            && let Some(s) = &mut self.sim
+        {
+            s.sim.set_pressed(id, left, false);
         }
         if let Hit::Component(id) = hit
-            && s.sim.is_manual(id)
+            && manual(self, id)
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -499,13 +536,11 @@ impl FluidApp {
         if let Some(s) = &self.sim {
             for c in &self.editor.doc.components {
                 if let PartView::Cylinder { position, speed } = s.sim.view(c.id) {
-                    let (_, max) = bounds(&c.kind);
-                    let at = c
-                        .pos
-                        .add(Point::new(max.x - 40.0, -12.0).rotated(c.rotation));
+                    // Under the rod, right of the body: clear of labels and marks above it.
+                    let at = c.pos.add(Point::new(48.0, 5.0).rotated(c.rotation));
                     painter.text(
                         xf.to_screen(at),
-                        egui::Align2::LEFT_BOTTOM,
+                        egui::Align2::LEFT_TOP,
                         format!("{:.0} %  {:+.2} m/s", position * 100.0, speed),
                         egui::FontId::monospace((7.5 * xf.zoom).clamp(8.0, 16.0)),
                         theme.text_dim,

@@ -12,9 +12,13 @@
       open-port leak warning, speed control
 - [x] Save / open `.fluidcraft.json`, built-in examples
 - [ ] Line bends (waypoints) editable in the UI
-- [ ] Roller-lever limit valves actuated by a cylinder's position (labels / marks)
+- [x] Roller limit valves operated by named marks on a cylinder's stroke
 - [ ] Pressure regulator, FRL service unit, time-delay valve, quick-exhaust valve
-- [ ] Displacement-step and state diagram panel
+- [x] Displacement-step diagram panel (cylinders, optionally valves; kept after stopping)
+- [x] Configurable directional valve: 2/2, 3/2, 4/2, 5/2, 5/3 (closed / exhausted /
+      pressurised centre), actuators per side (pushbutton, lever, roller, pilot, spring),
+      detent, exhaust fittings (plain, silencer, throttled, plugged)
+- [ ] State diagram (pressures, switching signals) and diagram export
 - [ ] Multi-select, copy/paste, rubber-band selection
 - [x] Web build (wasm, WebGL2) with browser open/save and local autosave
 

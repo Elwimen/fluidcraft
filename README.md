@@ -35,7 +35,14 @@ circuit is kept in the browser's local storage between visits.
 - **R** or double-click rotates, **Del** deletes, **Ctrl+Z / Ctrl+Y** undo and redo, scroll
   zooms, dragging the empty sheet pans.
 - **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a
-  pushbutton valve, or click a lever valve to toggle it.
+  pushbutton valve, or click a lever valve to toggle it. A valve with manual actuators on
+  both sides is operated on the side you click.
+- Select a valve to configure it: way type (2/2 … 5/3), the actuators on each side, detent,
+  and what each open exhaust port is fitted with (plain, silencer, throttled, plugged).
+- Give a cylinder **marks** (for example `A1-` at 0 mm and `A1+` at full stroke); a roller
+  valve with the same mark label switches while the rod is there.
+- The **displacement-step diagram** under the sheet plots cylinder (and valve) positions
+  over time while simulating, and keeps the last run after you stop.
 
 ## How the simulation works
 

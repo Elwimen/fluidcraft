@@ -4,7 +4,8 @@
 //! `fluidcraft_model::component`, then rotated and scaled onto the screen by a [`Pen`].
 
 use egui::{Color32, Painter, Pos2, Shape, Stroke, pos2, vec2};
-use fluidcraft_model::{Actuation, ComponentKind, Point, PortRole};
+use fluidcraft_model::valve::SLOT;
+use fluidcraft_model::{Actuator, ComponentKind, Exhaust, Mark, Point, PortRole, ValveSpec};
 use fluidcraft_sim::PartView;
 
 /// Maps local symbol coordinates to the screen.
@@ -154,8 +155,20 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
     let b = |x0, y0, x1, y1| (Point::new(x0, y0), Point::new(x1, y1));
     match kind {
         ComponentKind::AirSupply { .. } => b(-12.0, -20.0, 12.0, 12.0),
-        ComponentKind::Valve32 { .. } => b(-50.0, -20.0, 46.0, 20.0),
-        ComponentKind::Valve52 { .. } => b(-60.0, -20.0, 60.0, 20.0),
+        ComponentKind::Valve(v) => {
+            let lay = v.layout();
+            let left = if v.has_left_pilot() {
+                lay.left_pilot_x
+            } else {
+                lay.left_edge - SLOT * v.left.len() as f32
+            };
+            let right = if v.has_right_pilot() {
+                lay.right_pilot_x
+            } else {
+                lay.right_edge + SLOT * v.right.len() as f32
+            };
+            b(left - 2.0, -22.0, right + 2.0, 30.0)
+        }
         ComponentKind::SingleActingCylinder { .. } | ComponentKind::DoubleActingCylinder { .. } => {
             b(-42.0, -12.0, 46.0, 20.0)
         }
@@ -187,13 +200,19 @@ pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]
                 );
             }
         }
-        ComponentKind::Valve32 {
-            actuation,
-            normally_open,
-        } => valve32(pen, *actuation, *normally_open, spool(view)),
-        ComponentKind::Valve52 { actuation } => valve52(pen, *actuation, spool(view)),
-        ComponentKind::SingleActingCylinder { .. } => cylinder(pen, false, position(view)),
-        ComponentKind::DoubleActingCylinder { .. } => cylinder(pen, true, position(view)),
+        ComponentKind::Valve(spec) => valve(pen, spec, spool(view), open_ports),
+        ComponentKind::SingleActingCylinder {
+            stroke_mm, marks, ..
+        } => {
+            cylinder(pen, false, position(view));
+            cylinder_marks(pen, *stroke_mm, marks);
+        }
+        ComponentKind::DoubleActingCylinder {
+            stroke_mm, marks, ..
+        } => {
+            cylinder(pen, true, position(view));
+            cylinder_marks(pen, *stroke_mm, marks);
+        }
         ComponentKind::OneWayFlowControl { .. } => {
             pen.line((0.0, 30.0), (0.0, -30.0));
             throttle(pen, 0.0, true);
@@ -234,18 +253,11 @@ pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]
         }
         ComponentKind::Junction => pen.dot((0.0, 0.0), 2.6),
     }
-    // Exhaust ports without a line vent straight to atmosphere: ISO exhaust triangle.
-    for (i, def) in kind.ports().iter().enumerate() {
-        if def.role == PortRole::Exhaust && open_ports.get(i).copied().unwrap_or(true) {
-            let (x, y) = (def.offset.x, def.offset.y);
-            pen.triangle((x - 4.0, y), (x + 4.0, y), (x, y + 6.0), false);
-        }
-    }
 }
 
 fn spool(view: PartView) -> f32 {
     match view {
-        PartView::Valve { spool } => spool.clamp(0.0, 1.0) as f32,
+        PartView::Valve { spool, .. } => spool.clamp(-1.0, 1.0) as f32,
         _ => 0.0,
     }
 }
@@ -257,101 +269,164 @@ fn position(view: PartView) -> f32 {
     }
 }
 
-/// Left-side actuator ending at `x_edge` (the box edge); `port_x` is the pilot port.
-fn actuator_left(pen: &Pen, actuation: Actuation, x_edge: f32, port_x: f32) {
-    match actuation {
-        Actuation::PushButton => {
-            pen.line((x_edge, 0.0), (x_edge - 6.0, 0.0));
-            pen.line((x_edge - 6.0, -5.0), (x_edge - 6.0, 5.0));
-            pen.arc((x_edge - 6.0, 0.0), 5.0, 90.0, 270.0);
+/// One actuator in its slot. `inner` is the slot edge touching the valve body, `dir` is -1
+/// on the left side and +1 on the right; `port_x` is the side's pilot port.
+fn actuator(pen: &Pen, a: &Actuator, inner: f32, dir: f32, port_x: f32) {
+    let x = |d: f32| inner + dir * d;
+    match a {
+        Actuator::PushButton => {
+            pen.line((inner, 0.0), (x(5.0), 0.0));
+            pen.line((x(5.0), -4.0), (x(5.0), 4.0));
+            let (from, to) = if dir < 0.0 {
+                (90.0, 270.0)
+            } else {
+                (-90.0, 90.0)
+            };
+            pen.arc((x(5.0), 0.0), 4.0, from, to);
         }
-        Actuation::Toggle => {
-            pen.line((x_edge, 0.0), (x_edge - 6.0, 0.0));
-            pen.line((x_edge - 6.0, 0.0), (x_edge - 12.0, -7.0));
-            pen.dot((x_edge - 12.0, -7.0), 1.6);
-            // Detent: a notched bar above the stem.
-            pen.polyline(&[
-                (x_edge - 2.0, -9.0),
-                (x_edge - 4.0, -6.5),
-                (x_edge - 6.0, -9.0),
-                (x_edge - 8.0, -6.5),
-                (x_edge - 10.0, -9.0),
-            ]);
+        Actuator::Lever => {
+            pen.line((inner, 0.0), (x(4.0), 0.0));
+            pen.line((x(4.0), 0.0), (x(9.0), -7.0));
+            pen.dot((x(9.0), -7.0), 1.5);
         }
-        Actuation::Pilot | Actuation::DoublePilot => pilot(pen, x_edge, port_x),
+        Actuator::Roller { mark } => {
+            pen.line((inner, 0.0), (x(5.0), 0.0));
+            pen.circle((x(7.5), 0.0), 2.5);
+            if pen.captions && !mark.is_empty() {
+                pen.text(
+                    (x(7.5), -5.0),
+                    mark,
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
+        Actuator::Pilot => {
+            let outer = x(8.0);
+            pen.rect((inner.min(outer), -4.0), (inner.max(outer), 4.0));
+            pen.triangle((x(1.5), 0.0), (x(6.0), -2.6), (x(6.0), 2.6), false);
+            pen.dashed((outer, 0.0), (port_x, 0.0));
+        }
+        Actuator::Spring => pen.spring(inner, x(SLOT), 4.0),
     }
 }
 
-/// Pilot actuator: a small box with a triangle, and a dashed pilot line to the port.
-fn pilot(pen: &Pen, x_edge: f32, port_x: f32) {
-    let dir = if port_x < x_edge { -1.0 } else { 1.0 };
-    let outer = x_edge + dir * 8.0;
-    pen.rect((x_edge.min(outer), -5.0), (x_edge.max(outer), 5.0));
-    let tip = x_edge + dir * 1.5;
-    let back = x_edge + dir * 6.5;
-    pen.triangle((tip, 0.0), (back, -3.0), (back, 3.0), false);
-    pen.dashed((outer, 0.0), (port_x, 0.0));
+/// The configurable directional valve. `s` is the spool position from the simulation.
+fn valve(pen: &Pen, spec: &ValveSpec, s: f32, open_ports: &[bool]) {
+    let lay = spec.layout();
+    let w = lay.box_width;
+    let dx = w * s;
+    let ports = spec.ports();
+    let boxes = spec.boxes();
+    let edge_y = |i: usize| match ports.get(i) {
+        Some(p) if p.offset.y < 0.0 => -15.0,
+        _ => 15.0,
+    };
+    let px = |i: usize| ports.get(i).map_or(0.0, |p| p.offset.x);
+    // Box a starts at -w; the others follow to the right.
+    for (k, b) in boxes.iter().enumerate() {
+        let x0 = -w + w * k as f32 + dx;
+        pen.rect((x0, -15.0), (x0 + w, 15.0));
+        for (from, to) in &b.flows {
+            pen.flow((x0 + px(*from), edge_y(*from)), (x0 + px(*to), edge_y(*to)));
+        }
+        for p in &b.blocked {
+            pen.block(x0 + px(*p), edge_y(*p));
+        }
+    }
+    let left_inner = lay.left_edge + dx;
+    for (k, a) in spec.left.iter().enumerate() {
+        actuator(pen, a, left_inner - SLOT * k as f32, -1.0, lay.left_pilot_x);
+    }
+    let right_inner = lay.right_edge + dx;
+    for (k, a) in spec.right.iter().enumerate() {
+        actuator(
+            pen,
+            a,
+            right_inner + SLOT * k as f32,
+            1.0,
+            lay.right_pilot_x,
+        );
+    }
+    if spec.detent {
+        // Notched detent bar above the body, fixed to the housing.
+        let y = -19.0;
+        let x0 = lay.left_edge - SLOT;
+        pen.polyline(&[
+            (x0, y),
+            (x0 + 2.0, y + 2.5),
+            (x0 + 4.0, y),
+            (x0 + 6.0, y + 2.5),
+            (x0 + 8.0, y),
+        ]);
+    }
+    // Port stubs stay fixed while the body slides.
+    for (i, p) in ports.iter().enumerate() {
+        if p.role == PortRole::Pilot {
+            continue;
+        }
+        let (x, y) = (p.offset.x, p.offset.y);
+        let inner = if y < 0.0 { -15.0 } else { 15.0 };
+        pen.thin_line((x, inner), (x, y));
+        if open_ports.get(i).copied().unwrap_or(true)
+            && let Some(fitting) = spec.exhaust_for(i)
+        {
+            exhaust(pen, x, y, fitting);
+        }
+    }
 }
 
-fn valve32(pen: &Pen, actuation: Actuation, normally_open: bool, s: f32) {
-    let dx = 30.0 * s;
-    let (l, r) = (dx - 30.0, dx);
-    pen.rect((l, -15.0), (r, 15.0));
-    pen.rect((r, -15.0), (r + 30.0, 15.0));
-    let through = |x0: f32| pen.flow((x0 + 10.0, 15.0), (x0 + 10.0, -15.0));
-    let exhaust = |x0: f32| pen.flow((x0 + 10.0, -15.0), (x0 + 20.0, 15.0));
-    if normally_open {
-        through(r);
-        pen.block(r + 20.0, 15.0);
-        exhaust(l);
-        pen.block(l + 10.0, 15.0);
-    } else {
-        exhaust(r);
-        pen.block(r + 10.0, 15.0);
-        through(l);
-        pen.block(l + 20.0, 15.0);
+/// What an open exhaust port is fitted with, drawn below the port.
+fn exhaust(pen: &Pen, x: f32, y: f32, fitting: Exhaust) {
+    match fitting {
+        Exhaust::Plain => pen.triangle((x - 4.0, y), (x + 4.0, y), (x, y + 6.0), false),
+        Exhaust::Silencer => {
+            pen.line((x, y), (x, y + 2.0));
+            pen.rect((x - 4.0, y + 2.0), (x + 4.0, y + 10.0));
+            for dx in [-2.0, 0.0, 2.0] {
+                pen.thin_line((x + dx, y + 3.5), (x + dx, y + 8.5));
+            }
+        }
+        Exhaust::Throttled { .. } => {
+            pen.line((x, y), (x, y + 10.0));
+            pen.arc((x - 6.0, y + 5.0), 5.0, -50.0, 50.0);
+            pen.arc((x + 6.0, y + 5.0), 5.0, 130.0, 230.0);
+            pen.flow((x - 5.0, y + 9.0), (x + 5.0, y + 1.0));
+            pen.triangle(
+                (x - 4.0, y + 10.0),
+                (x + 4.0, y + 10.0),
+                (x, y + 15.0),
+                false,
+            );
+        }
+        Exhaust::Plugged => {
+            pen.line((x, y), (x, y + 3.0));
+            pen.filled_rect((x - 4.0, y + 3.0), (x + 4.0, y + 5.0));
+        }
     }
-    let port_x = -50.0;
-    match actuation {
-        Actuation::Pilot | Actuation::DoublePilot => pilot(pen, l, port_x),
-        Actuation::PushButton | Actuation::Toggle => actuator_left(pen, actuation, l, port_x),
-    }
-    if actuation != Actuation::Toggle {
-        pen.spring(r + 30.0, r + 44.0 - 8.0 * s, 4.0);
-    }
-    ports_stubs(pen, &[10.0, 20.0], &[10.0]);
 }
 
-fn valve52(pen: &Pen, actuation: Actuation, s: f32) {
-    let dx = 40.0 * s;
-    let (l, r) = (dx - 40.0, dx);
-    pen.rect((l, -15.0), (r, 15.0));
-    pen.rect((r, -15.0), (r + 40.0, 15.0));
-    // Rest: 1→2, 4→5, 3 blocked.
-    pen.flow((r + 20.0, 15.0), (r + 30.0, -15.0));
-    pen.flow((r + 10.0, -15.0), (r + 10.0, 15.0));
-    pen.block(r + 30.0, 15.0);
-    // Actuated: 1→4, 2→3, 5 blocked.
-    pen.flow((l + 20.0, 15.0), (l + 10.0, -15.0));
-    pen.flow((l + 30.0, -15.0), (l + 30.0, 15.0));
-    pen.block(l + 10.0, 15.0);
-    actuator_left(pen, actuation, l, -60.0);
-    let right = r + 40.0;
-    match actuation {
-        Actuation::DoublePilot => pilot(pen, right, 60.0),
-        Actuation::Toggle => {}
-        Actuation::PushButton | Actuation::Pilot => pen.spring(right, right + 14.0 - 8.0 * s, 4.0),
+/// Marks on the rod: a tick where the rod end is when the piston is at the mark.
+fn cylinder_marks(pen: &Pen, stroke_mm: f64, marks: &[Mark]) {
+    if stroke_mm <= 0.0 || marks.is_empty() {
+        return;
     }
-    ports_stubs(pen, &[10.0, 20.0, 30.0], &[10.0, 30.0]);
-}
-
-/// Fixed port stubs between the sliding valve body and the port positions.
-fn ports_stubs(pen: &Pen, bottom: &[f32], top: &[f32]) {
-    for x in bottom {
-        pen.thin_line((*x, 15.0), (*x, 20.0));
-    }
-    for x in top {
-        pen.thin_line((*x, -15.0), (*x, -20.0));
+    // A faint scale over the rod's travel ties the marks to the cylinder.
+    pen.dashed((46.0, -6.5), (86.0, -6.5));
+    for m in marks {
+        let f = (m.position_mm / stroke_mm).clamp(0.0, 1.0) as f32;
+        let x = 46.0 + 40.0 * f;
+        pen.thin_line((x, -4.0), (x, -9.0));
+        if pen.captions && !m.label.is_empty() {
+            pen.text(
+                (x, -10.0),
+                &m.label,
+                6.5,
+                egui::Align2::CENTER_BOTTOM,
+                pen.color,
+            );
+        }
     }
 }
 

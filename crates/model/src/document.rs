@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ComponentKind, ModelError, Point};
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 pub const MAX_COMPONENTS: usize = 5_000;
 pub const MAX_LINES: usize = 20_000;
 pub const MAX_WAYPOINTS: usize = 64;
@@ -155,8 +155,11 @@ impl Document {
         if text.len() > MAX_FILE_BYTES {
             return Err(ModelError::TooLarge("file"));
         }
-        let mut doc: Document =
+        let mut value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| ModelError::Parse(e.to_string()))?;
+        migrate(&mut value);
+        let mut doc: Document =
+            serde_json::from_value(value).map_err(|e| ModelError::Parse(e.to_string()))?;
         doc.validate()?;
         Ok(doc)
     }
@@ -221,6 +224,66 @@ impl Document {
     }
 }
 
+/// Upgrade older files in place. Version 1 had fixed `Valve32` / `Valve52` kinds with one
+/// `actuation`; version 2 has the configurable `Valve`. Port indices are unchanged.
+fn migrate(value: &mut serde_json::Value) {
+    use serde_json::{Value, json};
+    if value.get("format").and_then(Value::as_u64) != Some(1) {
+        return;
+    }
+    if let Some(components) = value.get_mut("components").and_then(Value::as_array_mut) {
+        for c in components.iter_mut() {
+            let Some(kind) = c.get_mut("kind") else {
+                continue;
+            };
+            let ways = match kind.get("type").and_then(Value::as_str) {
+                Some("Valve32") => "W32",
+                Some("Valve52") => "W52",
+                _ => continue,
+            };
+            let normally_open = kind
+                .get("normally_open")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let actuation = kind.get("actuation").and_then(Value::as_str).unwrap_or("");
+            let (left, right, detent) = match actuation {
+                "Toggle" => (json!([{"type": "Lever"}]), json!([]), true),
+                "Pilot" => (
+                    json!([{"type": "Pilot"}]),
+                    json!([{"type": "Spring"}]),
+                    false,
+                ),
+                "DoublePilot" if ways == "W52" => (
+                    json!([{"type": "Pilot"}]),
+                    json!([{"type": "Pilot"}]),
+                    false,
+                ),
+                "DoublePilot" => (
+                    json!([{"type": "Pilot"}]),
+                    json!([{"type": "Spring"}]),
+                    false,
+                ),
+                _ => (
+                    json!([{"type": "PushButton"}]),
+                    json!([{"type": "Spring"}]),
+                    false,
+                ),
+            };
+            *kind = json!({
+                "type": "Valve",
+                "ways": ways,
+                "normally_open": normally_open,
+                "left": left,
+                "right": right,
+                "detent": detent,
+            });
+        }
+    }
+    if let Some(f) = value.get_mut("format") {
+        *f = json!(2);
+    }
+}
+
 pub(crate) fn truncate_label(label: &mut String) {
     if label.chars().count() > MAX_LABEL_LEN {
         *label = label.chars().take(MAX_LABEL_LEN).collect();
@@ -237,10 +300,11 @@ mod tests {
             "",
             "null",
             "{}",
-            r#"{"format":1,"components":[{"id":1,"kind":{"type":"Junction"},"pos":{"x":1e39,"y":0}}]}"#,
-            r#"{"format":1,"components":[],"lines":[{"id":1,"a":{"component":9,"port":0},"b":{"component":9,"port":1}}]}"#,
-            r#"{"format":1,"components":[{"id":1,"kind":{"type":"Junction"},"pos":{"x":0,"y":0}},{"id":1,"kind":{"type":"Junction"},"pos":{"x":0,"y":0}}]}"#,
-            r#"{"format":1,"components":[{"id":1,"kind":{"type":"Junction"},"pos":{"x":0,"y":0}}],"lines":[{"id":2,"a":{"component":1,"port":99},"b":{"component":1,"port":0}}]}"#,
+            r#"{"format":2,"components":[{"id":1,"kind":{"type":"Junction"},"pos":{"x":1e39,"y":0}}]}"#,
+            r#"{"format":2,"components":[],"lines":[{"id":1,"a":{"component":9,"port":0},"b":{"component":9,"port":1}}]}"#,
+            r#"{"format":2,"components":[{"id":1,"kind":{"type":"Junction"},"pos":{"x":0,"y":0}},{"id":1,"kind":{"type":"Junction"},"pos":{"x":0,"y":0}}]}"#,
+            r#"{"format":2,"components":[{"id":1,"kind":{"type":"Junction"},"pos":{"x":0,"y":0}}],"lines":[{"id":2,"a":{"component":1,"port":99},"b":{"component":1,"port":0}}]}"#,
+            r#"{"format":1,"components":[{"id":1,"kind":{"type":"Valve32"},"pos":{"x":0,"y":0}}],"lines":[{"id":2,"a":{"component":1,"port":4},"b":{"component":1,"port":0}}]}"#,
             r#"{"format":99}"#,
         ];
         for text in cases {
@@ -249,8 +313,32 @@ mod tests {
     }
 
     #[test]
+    fn version_1_valves_are_upgraded_with_their_lines() {
+        let text = r#"{"format":1,"components":[
+            {"id":1,"kind":{"type":"Valve52","actuation":"DoublePilot"},"pos":{"x":0,"y":0}},
+            {"id":2,"kind":{"type":"Valve32","actuation":"Toggle","normally_open":true},"pos":{"x":0,"y":100}},
+            {"id":3,"kind":{"type":"Junction"},"pos":{"x":0,"y":200}}],
+            "lines":[{"id":4,"a":{"component":1,"port":6},"b":{"component":3,"port":0}}]}"#;
+        let doc = Document::from_json(text).unwrap();
+        assert_eq!(doc.format, FORMAT_VERSION);
+        let ComponentKind::Valve(v) = &doc.components[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            v.ports()[6].name,
+            "12",
+            "the line to pilot 12 still lands on 12"
+        );
+        let ComponentKind::Valve(v) = &doc.components[1].kind else {
+            panic!()
+        };
+        assert!(v.detent && v.normally_open);
+        assert_eq!(doc.lines.len(), 1);
+    }
+
+    #[test]
     fn round_trip_keeps_the_circuit_and_repairs_next_id() {
-        let text = r#"{"format":1,"components":[{"id":7,"kind":{"type":"AirSupply","pressure_bar":6.0},"pos":{"x":0,"y":0},"rotation":6}]}"#;
+        let text = r#"{"format":2,"components":[{"id":7,"kind":{"type":"AirSupply","pressure_bar":6.0},"pos":{"x":0,"y":0},"rotation":6}]}"#;
         let mut doc = Document::from_json(text).unwrap();
         assert_eq!(doc.components[0].rotation, 2);
         assert_eq!(doc.fresh_id(), 8);

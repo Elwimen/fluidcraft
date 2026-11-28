@@ -14,11 +14,13 @@ pub mod command;
 pub mod component;
 pub mod document;
 pub mod geom;
+pub mod valve;
 
 pub use command::{Command, Editor};
-pub use component::{Actuation, ComponentKind, LibraryEntry, PortDef, PortRole};
+pub use component::{ComponentKind, LibraryEntry, Mark, PortDef, PortRole};
 pub use document::{Component, ComponentId, Document, Line, LineId, PortRef};
 pub use geom::Point;
+pub use valve::{Actuator, Centre, Exhaust, ValveSpec, Ways};
 
 /// Errors from editing or loading a circuit. Every edit is validated; none of these panic.
 #[derive(Debug, thiserror::Error, PartialEq)]

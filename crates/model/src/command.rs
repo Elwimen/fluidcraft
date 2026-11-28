@@ -104,12 +104,19 @@ impl Document {
             }
             Command::SetKind { id, kind } => {
                 kind.validate()?;
-                let new_ports = kind.ports().len();
-                self.component_mut(id)?.kind = kind;
-                // A changed actuation can remove pilot ports; drop lines to ports that vanished.
+                let new_ports = kind.ports();
+                let c = self.component_mut(id)?;
+                let old_ports = c.kind.ports();
+                c.kind = kind;
+                // A new way type or actuator set can remove or renumber ports: keep a line only
+                // where its port still exists under the same name.
+                let same = |port: usize| match (old_ports.get(port), new_ports.get(port)) {
+                    (Some(a), Some(b)) => a.name == b.name,
+                    _ => false,
+                };
                 self.lines.retain(|l| {
-                    !(l.a.component == id && l.a.port >= new_ports
-                        || l.b.component == id && l.b.port >= new_ports)
+                    (l.a.component != id || same(l.a.port))
+                        && (l.b.component != id || same(l.b.port))
                 });
                 Ok(Outcome::Done)
             }
@@ -287,7 +294,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Actuation;
+    use crate::{ValveSpec, Ways};
 
     fn add(ed: &mut Editor, kind: ComponentKind) -> ComponentId {
         match ed.execute(Command::AddComponent {
@@ -306,10 +313,7 @@ mod tests {
         let s = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
         let v = add(
             &mut ed,
-            ComponentKind::Valve32 {
-                actuation: Actuation::PushButton,
-                normally_open: false,
-            },
+            ComponentKind::Valve(ValveSpec::push_button(Ways::W32)),
         );
         let a = PortRef {
             component: s,
@@ -338,9 +342,7 @@ mod tests {
         let mut ed = Editor::default();
         let v = add(
             &mut ed,
-            ComponentKind::Valve52 {
-                actuation: Actuation::DoublePilot,
-            },
+            ComponentKind::Valve(ValveSpec::double_pilot(Ways::W52)),
         );
         let j = add(&mut ed, ComponentKind::Junction);
         ed.execute(Command::Connect {
@@ -356,12 +358,31 @@ mod tests {
         .unwrap();
         ed.execute(Command::SetKind {
             id: v,
-            kind: ComponentKind::Valve52 {
-                actuation: Actuation::Toggle,
+            kind: ComponentKind::Valve(ValveSpec::lever_detent(Ways::W52)),
+        })
+        .unwrap();
+        assert!(ed.doc.lines.is_empty(), "pilot 12 is gone");
+        // Changing the way type renumbers ports: a line on port 4 must not end up elsewhere.
+        ed.execute(Command::Connect {
+            a: PortRef {
+                component: v,
+                port: 3,
+            },
+            b: PortRef {
+                component: j,
+                port: 0,
             },
         })
         .unwrap();
-        assert!(ed.doc.lines.is_empty());
+        ed.execute(Command::SetKind {
+            id: v,
+            kind: ComponentKind::Valve(ValveSpec::pilot(Ways::W32)),
+        })
+        .unwrap();
+        assert!(
+            ed.doc.lines.is_empty(),
+            "port 4 became pilot 12, so the line goes"
+        );
     }
 
     #[test]
@@ -439,10 +460,7 @@ mod tests {
     #[test]
     fn commands_round_trip_through_json() {
         let cmd = Command::AddComponent {
-            kind: ComponentKind::Valve32 {
-                actuation: Actuation::Pilot,
-                normally_open: true,
-            },
+            kind: ComponentKind::Valve(ValveSpec::pilot(Ways::W32)),
             pos: Point::new(10.0, 20.0),
             rotation: 1,
         };

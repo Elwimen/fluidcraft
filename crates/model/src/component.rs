@@ -6,42 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::valve::{MAX_MARK_LABEL, ValveSpec, Ways};
 use crate::{ModelError, Point};
-
-/// How a directional valve is switched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Actuation {
-    /// Pushbutton, spring return: switched while held.
-    PushButton,
-    /// Manual lever with detent: each click toggles the position.
-    Toggle,
-    /// Pneumatic pilot signal (port 12 on a 3/2, 14 on a 5/2), spring return.
-    Pilot,
-    /// Pilot signals on both sides (14 and 12): the valve keeps its last position (memory).
-    DoublePilot,
-}
-
-impl Actuation {
-    pub const ALL: [Actuation; 4] = [
-        Actuation::PushButton,
-        Actuation::Toggle,
-        Actuation::Pilot,
-        Actuation::DoublePilot,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Actuation::PushButton => "Pushbutton, spring return",
-            Actuation::Toggle => "Lever with detent",
-            Actuation::Pilot => "Pneumatic pilot, spring return",
-            Actuation::DoublePilot => "Double pilot (memory)",
-        }
-    }
-
-    pub fn is_manual(self) -> bool {
-        matches!(self, Actuation::PushButton | Actuation::Toggle)
-    }
-}
 
 /// What a port is for. Used by the simulator and to decorate unconnected ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +53,16 @@ const fn port(name: &'static str, x: f32, y: f32, role: PortRole) -> PortDef {
     }
 }
 
+pub const MAX_MARKS: usize = 8;
+
+/// A named position on a cylinder's stroke. Roller valves with the same label are operated
+/// while the rod is at this position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub label: String,
+    pub position_mm: f64,
+}
+
 /// A component and its parameters. Units are in the field names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -94,25 +70,23 @@ pub enum ComponentKind {
     AirSupply {
         pressure_bar: f64,
     },
-    Valve32 {
-        actuation: Actuation,
-        normally_open: bool,
-    },
-    Valve52 {
-        actuation: Actuation,
-    },
+    Valve(ValveSpec),
     SingleActingCylinder {
         bore_mm: f64,
         rod_mm: f64,
         stroke_mm: f64,
         load_kg: f64,
         spring_n: f64,
+        #[serde(default)]
+        marks: Vec<Mark>,
     },
     DoubleActingCylinder {
         bore_mm: f64,
         rod_mm: f64,
         stroke_mm: f64,
         load_kg: f64,
+        #[serde(default)]
+        marks: Vec<Mark>,
     },
     OneWayFlowControl {
         opening_pct: f64,
@@ -135,6 +109,27 @@ pub struct LibraryEntry {
 }
 
 impl ComponentKind {
+    pub fn single_acting(stroke_mm: f64) -> Self {
+        ComponentKind::SingleActingCylinder {
+            bore_mm: 20.0,
+            rod_mm: 8.0,
+            stroke_mm,
+            load_kg: 0.5,
+            spring_n: 15.0,
+            marks: Vec::new(),
+        }
+    }
+
+    pub fn double_acting(stroke_mm: f64) -> Self {
+        ComponentKind::DoubleActingCylinder {
+            bore_mm: 20.0,
+            rod_mm: 8.0,
+            stroke_mm,
+            load_kg: 0.5,
+            marks: Vec::new(),
+        }
+    }
+
     /// The default library, grouped by category, in palette order.
     pub fn library() -> Vec<LibraryEntry> {
         let e = |category, name, kind| LibraryEntry {
@@ -142,69 +137,50 @@ impl ComponentKind {
             name,
             kind,
         };
+        let valve = |name, spec| e("Directional valves", name, ComponentKind::Valve(spec));
+        let mut centred = ValveSpec::new(
+            Ways::W53,
+            vec![
+                crate::valve::Actuator::Lever,
+                crate::valve::Actuator::Spring,
+            ],
+            vec![
+                crate::valve::Actuator::Lever,
+                crate::valve::Actuator::Spring,
+            ],
+        );
+        centred.centre = crate::valve::Centre::Closed;
         vec![
             e(
                 "Supply",
                 "Compressed air supply",
                 ComponentKind::AirSupply { pressure_bar: 6.0 },
             ),
-            e(
-                "Directional valves",
-                "3/2-way valve, pushbutton",
-                ComponentKind::Valve32 {
-                    actuation: Actuation::PushButton,
-                    normally_open: false,
-                },
+            valve("2/2-way, pushbutton", ValveSpec::push_button(Ways::W22)),
+            valve("3/2-way, pushbutton", ValveSpec::push_button(Ways::W32)),
+            valve(
+                "3/2-way, lever with detent",
+                ValveSpec::lever_detent(Ways::W32),
             ),
-            e(
-                "Directional valves",
-                "3/2-way valve, pilot",
-                ComponentKind::Valve32 {
-                    actuation: Actuation::Pilot,
-                    normally_open: false,
-                },
+            valve("3/2-way, roller", ValveSpec::roller(Ways::W32, "")),
+            valve("3/2-way, pilot", ValveSpec::pilot(Ways::W32)),
+            valve("4/2-way, pushbutton", ValveSpec::push_button(Ways::W42)),
+            valve(
+                "5/2-way, lever with detent",
+                ValveSpec::lever_detent(Ways::W52),
             ),
-            e(
-                "Directional valves",
-                "5/2-way valve, lever",
-                ComponentKind::Valve52 {
-                    actuation: Actuation::Toggle,
-                },
-            ),
-            e(
-                "Directional valves",
-                "5/2-way valve, pilot",
-                ComponentKind::Valve52 {
-                    actuation: Actuation::Pilot,
-                },
-            ),
-            e(
-                "Directional valves",
-                "5/2-way valve, double pilot",
-                ComponentKind::Valve52 {
-                    actuation: Actuation::DoublePilot,
-                },
-            ),
+            valve("5/2-way, pilot", ValveSpec::pilot(Ways::W52)),
+            valve("5/2-way, double pilot", ValveSpec::double_pilot(Ways::W52)),
+            valve("5/3-way, levers, closed centre", centred),
             e(
                 "Actuators",
                 "Single-acting cylinder",
-                ComponentKind::SingleActingCylinder {
-                    bore_mm: 20.0,
-                    rod_mm: 8.0,
-                    stroke_mm: 50.0,
-                    load_kg: 0.5,
-                    spring_n: 15.0,
-                },
+                ComponentKind::single_acting(50.0),
             ),
             e(
                 "Actuators",
                 "Double-acting cylinder",
-                ComponentKind::DoubleActingCylinder {
-                    bore_mm: 20.0,
-                    rod_mm: 8.0,
-                    stroke_mm: 100.0,
-                    load_kg: 0.5,
-                },
+                ComponentKind::double_acting(100.0),
             ),
             e(
                 "Flow and logic",
@@ -235,8 +211,7 @@ impl ComponentKind {
     pub fn display_name(&self) -> &'static str {
         match self {
             ComponentKind::AirSupply { .. } => "Compressed air supply",
-            ComponentKind::Valve32 { .. } => "3/2-way valve",
-            ComponentKind::Valve52 { .. } => "5/2-way valve",
+            ComponentKind::Valve(v) => v.display_name(),
             ComponentKind::SingleActingCylinder { .. } => "Single-acting cylinder",
             ComponentKind::DoubleActingCylinder { .. } => "Double-acting cylinder",
             ComponentKind::OneWayFlowControl { .. } => "One-way flow control",
@@ -253,8 +228,7 @@ impl ComponentKind {
     pub fn label_prefix(&self) -> &'static str {
         match self {
             ComponentKind::AirSupply { .. } => "P",
-            ComponentKind::Valve32 { .. }
-            | ComponentKind::Valve52 { .. }
+            ComponentKind::Valve(_)
             | ComponentKind::OneWayFlowControl { .. }
             | ComponentKind::Throttle { .. }
             | ComponentKind::CheckValve
@@ -267,40 +241,25 @@ impl ComponentKind {
         }
     }
 
+    /// Stroke and marks of a cylinder.
+    pub fn cylinder_marks(&self) -> Option<(f64, &[Mark])> {
+        match self {
+            ComponentKind::SingleActingCylinder {
+                stroke_mm, marks, ..
+            }
+            | ComponentKind::DoubleActingCylinder {
+                stroke_mm, marks, ..
+            } => Some((*stroke_mm, marks)),
+            _ => None,
+        }
+    }
+
     /// Port layout before rotation. Indices are stable: lines refer to ports by index.
     pub fn ports(&self) -> Vec<PortDef> {
-        use PortRole::{Exhaust, Gauge, Junction, Pilot, Supply, Working};
+        use PortRole::{Gauge, Junction, Pilot, Supply, Working};
         match self {
             ComponentKind::AirSupply { .. } => vec![port("1", 0.0, -20.0, Supply)],
-            ComponentKind::Valve32 { actuation, .. } => {
-                let mut v = vec![
-                    port("1", 10.0, 20.0, Supply),
-                    port("2", 10.0, -20.0, Working),
-                    port("3", 20.0, 20.0, Exhaust),
-                ];
-                if matches!(actuation, Actuation::Pilot | Actuation::DoublePilot) {
-                    v.push(port("12", -50.0, 0.0, Pilot));
-                }
-                v
-            }
-            ComponentKind::Valve52 { actuation } => {
-                let mut v = vec![
-                    port("1", 20.0, 20.0, Supply),
-                    port("2", 30.0, -20.0, Working),
-                    port("3", 30.0, 20.0, Exhaust),
-                    port("4", 10.0, -20.0, Working),
-                    port("5", 10.0, 20.0, Exhaust),
-                ];
-                match actuation {
-                    Actuation::Pilot => v.push(port("14", -60.0, 0.0, Pilot)),
-                    Actuation::DoublePilot => {
-                        v.push(port("14", -60.0, 0.0, Pilot));
-                        v.push(port("12", 60.0, 0.0, Pilot));
-                    }
-                    Actuation::PushButton | Actuation::Toggle => {}
-                }
-                v
-            }
+            ComponentKind::Valve(v) => v.ports(),
             ComponentKind::SingleActingCylinder { .. } => {
                 vec![port("A", -30.0, 20.0, Working)]
             }
@@ -326,28 +285,21 @@ impl ComponentKind {
 
     /// Check parameters from a file, the UI or an agent. Returns the first bad field.
     pub fn validate(&self) -> Result<(), ModelError> {
-        fn range(field: &'static str, v: f64, lo: f64, hi: f64) -> Result<(), ModelError> {
-            if v.is_finite() && v >= lo && v <= hi {
-                Ok(())
-            } else {
-                Err(ModelError::InvalidValue {
-                    field,
-                    reason: format!("{v} is outside {lo}..={hi}"),
-                })
-            }
-        }
         match self {
             ComponentKind::AirSupply { pressure_bar } => {
                 range("pressure_bar", *pressure_bar, 0.0, 16.0)
             }
+            ComponentKind::Valve(v) => v.validate(),
             ComponentKind::SingleActingCylinder {
                 bore_mm,
                 rod_mm,
                 stroke_mm,
                 load_kg,
                 spring_n,
+                marks,
             } => {
                 cylinder(*bore_mm, *rod_mm, *stroke_mm, *load_kg)?;
+                validate_marks(marks, *stroke_mm)?;
                 range("spring_n", *spring_n, 0.0, 10_000.0)
             }
             ComponentKind::DoubleActingCylinder {
@@ -355,14 +307,16 @@ impl ComponentKind {
                 rod_mm,
                 stroke_mm,
                 load_kg,
-            } => cylinder(*bore_mm, *rod_mm, *stroke_mm, *load_kg),
+                marks,
+            } => {
+                cylinder(*bore_mm, *rod_mm, *stroke_mm, *load_kg)?;
+                validate_marks(marks, *stroke_mm)
+            }
             ComponentKind::OneWayFlowControl { opening_pct }
             | ComponentKind::Throttle { opening_pct } => {
                 range("opening_pct", *opening_pct, 0.0, 100.0)
             }
-            ComponentKind::Valve32 { .. }
-            | ComponentKind::Valve52 { .. }
-            | ComponentKind::CheckValve
+            ComponentKind::CheckValve
             | ComponentKind::ShuttleValve
             | ComponentKind::TwoPressureValve
             | ComponentKind::PressureGauge
@@ -371,33 +325,46 @@ impl ComponentKind {
     }
 }
 
-fn cylinder(bore_mm: f64, rod_mm: f64, stroke_mm: f64, load_kg: f64) -> Result<(), ModelError> {
-    let ok = |v: f64, lo: f64, hi: f64| v.is_finite() && v >= lo && v <= hi;
-    if !ok(bore_mm, 2.0, 500.0) {
+fn range(field: &'static str, v: f64, lo: f64, hi: f64) -> Result<(), ModelError> {
+    if v.is_finite() && v >= lo && v <= hi {
+        Ok(())
+    } else {
+        Err(ModelError::InvalidValue {
+            field,
+            reason: format!("{v} is outside {lo}..={hi}"),
+        })
+    }
+}
+
+fn validate_marks(marks: &[Mark], stroke_mm: f64) -> Result<(), ModelError> {
+    if marks.len() > MAX_MARKS {
         return Err(ModelError::InvalidValue {
-            field: "bore_mm",
-            reason: format!("{bore_mm} is outside 2..=500"),
+            field: "marks",
+            reason: format!("at most {MAX_MARKS} marks per cylinder"),
         });
     }
-    if !ok(rod_mm, 1.0, bore_mm - 1.0) {
+    for m in marks {
+        if m.label.chars().count() > MAX_MARK_LABEL {
+            return Err(ModelError::InvalidValue {
+                field: "marks",
+                reason: "mark labels are at most 16 characters".into(),
+            });
+        }
+        range("position_mm", m.position_mm, 0.0, stroke_mm)?;
+    }
+    Ok(())
+}
+
+fn cylinder(bore_mm: f64, rod_mm: f64, stroke_mm: f64, load_kg: f64) -> Result<(), ModelError> {
+    range("bore_mm", bore_mm, 2.0, 500.0)?;
+    if !(rod_mm.is_finite() && rod_mm >= 1.0 && rod_mm <= bore_mm - 1.0) {
         return Err(ModelError::InvalidValue {
             field: "rod_mm",
             reason: format!("{rod_mm} must be at least 1 and smaller than the bore"),
         });
     }
-    if !ok(stroke_mm, 1.0, 3000.0) {
-        return Err(ModelError::InvalidValue {
-            field: "stroke_mm",
-            reason: format!("{stroke_mm} is outside 1..=3000"),
-        });
-    }
-    if !ok(load_kg, 0.0, 10_000.0) {
-        return Err(ModelError::InvalidValue {
-            field: "load_kg",
-            reason: format!("{load_kg} is outside 0..=10000"),
-        });
-    }
-    Ok(())
+    range("stroke_mm", stroke_mm, 1.0, 3000.0)?;
+    range("load_kg", load_kg, 0.0, 10_000.0)
 }
 
 #[cfg(test)]
@@ -405,38 +372,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_defaults_are_valid_and_port_names_follow_iso() {
+    fn library_defaults_are_valid() {
         for entry in ComponentKind::library() {
             assert_eq!(entry.kind.validate(), Ok(()), "{}", entry.name);
             assert!(!entry.kind.ports().is_empty(), "{}", entry.name);
         }
-        let v = ComponentKind::Valve52 {
-            actuation: Actuation::DoublePilot,
-        };
-        let names: Vec<_> = v.ports().iter().map(|p| p.name).collect();
-        assert_eq!(names, ["1", "2", "3", "4", "5", "14", "12"]);
     }
 
     #[test]
     fn working_ports_face_up_or_down_and_pilots_sideways() {
-        let v = ComponentKind::Valve52 {
-            actuation: Actuation::DoublePilot,
-        };
+        let v = ComponentKind::Valve(ValveSpec::double_pilot(Ways::W52));
         let f: Vec<_> = v.ports().iter().map(|p| p.facing()).collect();
         assert_eq!(f[1], Point::new(0.0, -1.0), "2 faces up");
         assert_eq!(f[2], Point::new(0.0, 1.0), "3 faces down");
         assert_eq!(f[5], Point::new(-1.0, 0.0), "14 faces left");
-        let c = ComponentKind::DoubleActingCylinder {
-            bore_mm: 20.0,
-            rod_mm: 8.0,
-            stroke_mm: 100.0,
-            load_kg: 0.5,
-        };
+        let c = ComponentKind::double_acting(100.0);
         assert_eq!(c.ports()[0].facing(), Point::new(0.0, 1.0), "A faces down");
     }
 
     #[test]
     fn hostile_parameters_are_rejected() {
+        let mut marks_outside = ComponentKind::double_acting(100.0);
+        if let ComponentKind::DoubleActingCylinder { marks, .. } = &mut marks_outside {
+            marks.push(Mark {
+                label: "a1".into(),
+                position_mm: 150.0,
+            });
+        }
         let bad = [
             ComponentKind::AirSupply {
                 pressure_bar: f64::NAN,
@@ -447,10 +409,12 @@ mod tests {
                 rod_mm: 25.0,
                 stroke_mm: 100.0,
                 load_kg: 1.0,
+                marks: Vec::new(),
             },
             ComponentKind::Throttle {
                 opening_pct: f64::INFINITY,
             },
+            marks_outside,
         ];
         for k in bad {
             assert!(k.validate().is_err(), "{k:?}");

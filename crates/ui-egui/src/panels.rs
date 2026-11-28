@@ -1,7 +1,11 @@
 //! Library palette (left) and properties / measurements (right).
 
 use egui::{Sense, Ui, vec2};
-use fluidcraft_model::{Actuation, Command, ComponentId, ComponentKind};
+use fluidcraft_model::component::MAX_MARKS;
+use fluidcraft_model::valve::MAX_ACTUATORS_PER_SIDE;
+use fluidcraft_model::{
+    Actuator, Centre, Command, ComponentId, ComponentKind, Exhaust, Mark, ValveSpec, Ways,
+};
 use fluidcraft_sim::PartView;
 
 use crate::{FluidApp, Selection, Theme, symbols};
@@ -141,7 +145,22 @@ impl FluidApp {
         }
         ui.separator();
         let mut kind = c.kind.clone();
-        let changed = edit_kind(ui, &mut kind);
+        let marks: Vec<String> = self
+            .editor
+            .doc
+            .components
+            .iter()
+            .filter_map(|c| c.kind.cylinder_marks())
+            .flat_map(|(_, m)| m.iter().map(|m| m.label.clone()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        let cx = EditContext {
+            label: &c.label,
+            marks: &marks,
+        };
+        let changed = egui::ScrollArea::vertical()
+            .show(ui, |ui| edit_kind(ui, &mut kind, &cx))
+            .inner;
         if changed
             && kind != c.kind
             && let Err(e) = self
@@ -184,9 +203,21 @@ impl FluidApp {
                             ui.label(format!("{bar:.2} bar"));
                             ui.end_row();
                         }
-                        PartView::Valve { spool } => {
+                        PartView::Valve {
+                            spool,
+                            three_position,
+                        } => {
                             ui.label(name);
-                            ui.label(if spool > 0.5 { "switched" } else { "rest" });
+                            let state = if spool > 0.5 {
+                                "position a"
+                            } else if three_position && spool < -0.5 {
+                                "position b"
+                            } else if three_position {
+                                "centre"
+                            } else {
+                                "position b (rest)"
+                            };
+                            ui.label(state);
                             ui.end_row();
                         }
                         PartView::Logic { .. } | PartView::None => {}
@@ -220,44 +251,246 @@ fn number(
     .inner
 }
 
-fn actuation(ui: &mut Ui, a: &mut Actuation, allowed: &[Actuation]) -> bool {
+/// What the parameter editor needs to know about the rest of the circuit.
+struct EditContext<'a> {
+    /// Label of the component being edited (default prefix for new marks).
+    label: &'a str,
+    /// Every mark label defined on any cylinder, for roller pickers.
+    marks: &'a [String],
+}
+
+fn slider_pct(ui: &mut Ui, v: &mut f64, text: &str) -> bool {
+    ui.add(egui::Slider::new(v, 0.0..=100.0).text(text))
+        .changed()
+}
+
+/// Actuators on one side of a valve: one row each, plus an add menu.
+fn actuator_list(ui: &mut Ui, side: &str, list: &mut Vec<Actuator>, marks: &[String]) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt("actuation")
-        .selected_text(a.label())
-        .width(200.0)
-        .show_ui(ui, |ui| {
-            for opt in allowed {
-                changed |= ui.selectable_value(a, *opt, opt.label()).changed();
+    ui.label(egui::RichText::new(side).strong());
+    let mut remove = None;
+    for (i, a) in list.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt((side, i))
+                .selected_text(a.label())
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for choice in Actuator::choices() {
+                        let same = std::mem::discriminant(&choice) == std::mem::discriminant(a);
+                        if ui.selectable_label(same, choice.label()).clicked() && !same {
+                            *a = choice;
+                            changed = true;
+                        }
+                    }
+                });
+            if let Actuator::Roller { mark } = a {
+                let r = ui.add(
+                    egui::TextEdit::singleline(mark)
+                        .desired_width(56.0)
+                        .hint_text("mark"),
+                );
+                changed |= r.changed();
+                if !marks.is_empty() {
+                    ui.menu_button("…", |ui| {
+                        for m in marks {
+                            if ui.button(m).clicked() {
+                                *mark = m.clone();
+                                changed = true;
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Pick a cylinder mark");
+                }
+            }
+            if ui.small_button("x").on_hover_text("Remove").clicked() {
+                remove = Some(i);
             }
         });
+    }
+    if let Some(i) = remove {
+        list.remove(i);
+        changed = true;
+    }
+    if list.len() < MAX_ACTUATORS_PER_SIDE {
+        ui.menu_button("+ Add actuator", |ui| {
+            for choice in Actuator::choices() {
+                let duplicate_pilot = choice == Actuator::Pilot && list.contains(&Actuator::Pilot);
+                if ui
+                    .add_enabled(!duplicate_pilot, egui::Button::new(choice.label()))
+                    .clicked()
+                {
+                    list.push(choice);
+                    changed = true;
+                    ui.close();
+                }
+            }
+        });
+    }
+    changed
+}
+
+fn valve_editor(ui: &mut Ui, v: &mut ValveSpec, cx: &EditContext) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Type");
+        egui::ComboBox::from_id_salt("ways")
+            .selected_text(v.ways.label())
+            .show_ui(ui, |ui| {
+                for w in Ways::ALL {
+                    changed |= ui.selectable_value(&mut v.ways, w, w.label()).changed();
+                }
+            });
+    });
+    if v.ways.has_normally_open() {
+        changed |= ui.checkbox(&mut v.normally_open, "Normally open").changed();
+    }
+    if v.ways == Ways::W53 {
+        ui.horizontal(|ui| {
+            ui.label("Centre");
+            egui::ComboBox::from_id_salt("centre")
+                .selected_text(v.centre.label())
+                .show_ui(ui, |ui| {
+                    for c in Centre::ALL {
+                        changed |= ui.selectable_value(&mut v.centre, c, c.label()).changed();
+                    }
+                });
+        });
+    }
+    ui.add_space(4.0);
+    changed |= actuator_list(ui, "Left side (switches to a)", &mut v.left, cx.marks);
+    ui.add_space(4.0);
+    changed |= actuator_list(ui, "Right side (switches to b)", &mut v.right, cx.marks);
+    ui.add_space(4.0);
+    changed |= ui
+        .checkbox(&mut v.detent, "Detent")
+        .on_hover_text("Manual actuators latch: each click moves the valve and it stays there.")
+        .changed();
+    let n = v.exhaust_port_count();
+    if n > 0 {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Open exhaust ports").strong());
+        v.exhausts.resize(n, Exhaust::Plain);
+        let names: Vec<&str> = v
+            .ports()
+            .iter()
+            .filter(|p| p.role == fluidcraft_model::PortRole::Exhaust)
+            .map(|p| p.name)
+            .collect();
+        for (i, e) in v.exhausts.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Port {}", names.get(i).copied().unwrap_or("?")));
+                egui::ComboBox::from_id_salt(("exhaust", i))
+                    .selected_text(e.label())
+                    .show_ui(ui, |ui| {
+                        for choice in Exhaust::choices() {
+                            let same = std::mem::discriminant(&choice) == std::mem::discriminant(e);
+                            if ui.selectable_label(same, choice.label()).clicked() && !same {
+                                *e = choice;
+                                changed = true;
+                            }
+                        }
+                    });
+                if let Exhaust::Throttled { opening_pct } = e {
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(opening_pct)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        )
+                        .changed();
+                }
+            });
+        }
+        // Keep files tidy: all-plain fittings are stored as nothing.
+        if v.exhausts.iter().all(|e| *e == Exhaust::Plain) {
+            v.exhausts.clear();
+        }
+    }
+    changed
+}
+
+fn marks_editor(ui: &mut Ui, marks: &mut Vec<Mark>, stroke_mm: f64, cx: &EditContext) -> bool {
+    let mut changed = false;
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Marks").strong())
+        .on_hover_text("Roller valves with the same label switch while the rod is at the mark.");
+    let mut remove = None;
+    for (i, m) in marks.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            changed |= ui
+                .add(egui::TextEdit::singleline(&mut m.label).desired_width(56.0))
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut m.position_mm)
+                        .range(0.0..=stroke_mm)
+                        .speed(0.5)
+                        .suffix(" mm"),
+                )
+                .changed();
+            if ui.small_button("x").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        marks.remove(i);
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        if marks.len() < MAX_MARKS && ui.button("+ Mark").clicked() {
+            marks.push(Mark {
+                label: format!("{}{}", cx.label, marks.len() + 1),
+                position_mm: stroke_mm / 2.0,
+            });
+            changed = true;
+        }
+        if marks.len() + 2 <= MAX_MARKS
+            && ui
+                .button("+ End marks")
+                .on_hover_text("Marks at both stroke ends, named after the cylinder")
+                .clicked()
+        {
+            marks.push(Mark {
+                label: format!("{}-", cx.label),
+                position_mm: 0.0,
+            });
+            marks.push(Mark {
+                label: format!("{}+", cx.label),
+                position_mm: stroke_mm,
+            });
+            changed = true;
+        }
+    });
+    for m in marks.iter_mut() {
+        if m.label.chars().count() > fluidcraft_model::valve::MAX_MARK_LABEL {
+            m.label = m
+                .label
+                .chars()
+                .take(fluidcraft_model::valve::MAX_MARK_LABEL)
+                .collect();
+        }
+        m.position_mm = m.position_mm.clamp(0.0, stroke_mm);
+    }
     changed
 }
 
 /// Parameter editor for one component kind. Returns true if anything changed.
-fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
+fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
     match kind {
         ComponentKind::AirSupply { pressure_bar } => {
             number(ui, "Pressure", pressure_bar, 0.0..=16.0, " bar")
         }
-        ComponentKind::Valve32 {
-            actuation: a,
-            normally_open,
-        } => {
-            let mut c = actuation(
-                ui,
-                a,
-                &[Actuation::PushButton, Actuation::Toggle, Actuation::Pilot],
-            );
-            c |= ui.checkbox(normally_open, "Normally open").changed();
-            c
-        }
-        ComponentKind::Valve52 { actuation: a } => actuation(ui, a, &Actuation::ALL),
+        ComponentKind::Valve(v) => valve_editor(ui, v, cx),
         ComponentKind::SingleActingCylinder {
             bore_mm,
             rod_mm,
             stroke_mm,
             load_kg,
             spring_n,
+            marks,
         } => {
             let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
             let max_rod = (*bore_mm - 1.0).max(1.0);
@@ -265,6 +498,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
             c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
             c |= number(ui, "Spring (retracted)", spring_n, 0.0..=10_000.0, " N");
+            c |= marks_editor(ui, marks, *stroke_mm, cx);
             c
         }
         ComponentKind::DoubleActingCylinder {
@@ -272,18 +506,18 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
             rod_mm,
             stroke_mm,
             load_kg,
+            marks,
         } => {
             let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
             let max_rod = (*bore_mm - 1.0).max(1.0);
             c |= number(ui, "Rod", rod_mm, 1.0..=max_rod, " mm");
             c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            c |= marks_editor(ui, marks, *stroke_mm, cx);
             c
         }
         ComponentKind::OneWayFlowControl { opening_pct } => {
-            let c = ui
-                .add(egui::Slider::new(opening_pct, 0.0..=100.0).text("Opening %"))
-                .changed();
+            let c = slider_pct(ui, opening_pct, "Opening %");
             ui.label(
                 egui::RichText::new(
                     "Throttles flow 2 → 1; flow 1 → 2 passes the check valve freely.",
@@ -293,9 +527,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
             );
             c
         }
-        ComponentKind::Throttle { opening_pct } => ui
-            .add(egui::Slider::new(opening_pct, 0.0..=100.0).text("Opening %"))
-            .changed(),
+        ComponentKind::Throttle { opening_pct } => slider_pct(ui, opening_pct, "Opening %"),
         ComponentKind::CheckValve => {
             ui.label("Passes flow from port 1 to port 2 only.");
             false

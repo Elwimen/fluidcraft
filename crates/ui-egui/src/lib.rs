@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod canvas;
+mod diagram;
 pub mod examples;
 mod panels;
 mod routing;
@@ -70,12 +71,19 @@ pub struct FluidApp {
     pub(crate) selection: Selection,
     pub(crate) drag: Drag,
     pub(crate) placing: Option<ComponentKind>,
-    pub(crate) pressed: Option<ComponentId>,
+    /// Valve whose manual actuator is held, and whether on its left side.
+    pub(crate) pressed: Option<(ComponentId, bool)>,
     pub(crate) status: String,
     pub(crate) doc_name: Option<String>,
     saved_revision: u64,
     pub(crate) fit_pending: bool,
     pub(crate) show_port_numbers: bool,
+    pub(crate) show_diagram: bool,
+    /// Seconds of history shown in the diagram.
+    pub(crate) diagram_window: f32,
+    pub(crate) diagram_valves: bool,
+    /// The diagram of the last run, kept after the simulation stops.
+    pub(crate) last_history: Option<fluidcraft_sim::History>,
 }
 
 impl Default for FluidApp {
@@ -105,6 +113,10 @@ impl FluidApp {
             saved_revision: 0,
             fit_pending: true,
             show_port_numbers: true,
+            show_diagram: true,
+            diagram_window: 10.0,
+            diagram_valves: false,
+            last_history: None,
         }
     }
 
@@ -143,6 +155,7 @@ impl FluidApp {
     pub(crate) fn load(&mut self, doc: Document, name: Option<String>) {
         self.stop_simulation();
         self.editor.replace(doc);
+        self.last_history = None;
         self.saved_revision = self.editor.revision;
         self.selection = Selection::None;
         self.doc_name = name;
@@ -182,7 +195,8 @@ impl FluidApp {
     }
 
     pub(crate) fn stop_simulation(&mut self) {
-        if self.sim.take().is_some() {
+        if let Some(s) = self.sim.take() {
+            self.last_history = Some(s.sim.history().clone());
             self.status = "Simulation stopped.".into();
         }
         self.pressed = None;
@@ -322,13 +336,25 @@ impl FluidApp {
         });
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &theme));
+        if self.show_diagram && (self.sim.is_some() || self.last_history.is_some()) {
+            egui::Panel::bottom("diagram")
+                .resizable(true)
+                .default_size(170.0)
+                .min_size(80.0)
+                .show(ui, |ui| self.diagram(ui, &theme));
+        }
         egui::Panel::left("library")
             .default_size(220.0)
             .show(ui, |ui| self.library(ui, &theme));
         egui::Panel::right("properties")
             .default_size(250.0)
             .show(ui, |ui| self.properties(ui));
+        let selection = self.selection;
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, &theme));
+        if self.selection != selection {
+            // The panels were drawn before the sheet changed the selection this frame.
+            ctx.request_repaint();
+        }
         if let Some(s) = &mut self.sim {
             if !s.paused {
                 let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05) as f64;
@@ -417,6 +443,7 @@ impl FluidApp {
                     ui.close();
                 }
                 ui.checkbox(&mut self.show_port_numbers, "Port numbers");
+                ui.checkbox(&mut self.show_diagram, "Displacement-step diagram");
             });
             ui.menu_button("Simulation", |ui| {
                 let label = if self.sim.is_some() {
@@ -552,6 +579,43 @@ impl FluidApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reciprocation_example_cycles_once_started() {
+        let (_, doc) = examples::all()
+            .into_iter()
+            .find(|(n, _)| *n == "Automatic reciprocation")
+            .unwrap();
+        let start = doc
+            .components
+            .iter()
+            .find(|c| c.label == "Start")
+            .unwrap()
+            .id;
+        let cyl = doc
+            .components
+            .iter()
+            .find(|c| c.kind.cylinder_marks().is_some())
+            .unwrap()
+            .id;
+        let mut sim = Simulation::new(&doc);
+        sim.advance(0.5);
+        sim.set_pressed(start, true, true);
+        sim.set_pressed(start, true, false);
+        let (mut strokes, mut out) = (0, false);
+        for _ in 0..1600 {
+            sim.advance(0.005);
+            if let fluidcraft_sim::PartView::Cylinder { position, .. } = sim.view(cyl) {
+                if !out && position >= 1.0 {
+                    out = true;
+                    strokes += 1;
+                } else if out && position <= 0.0 {
+                    out = false;
+                }
+            }
+        }
+        assert!(strokes >= 2, "{strokes} strokes in 8 s");
+    }
 
     #[test]
     fn every_example_is_valid_and_simulates() {

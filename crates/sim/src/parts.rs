@@ -1,6 +1,8 @@
 //! Per-component behaviour: which edges a component adds, how valves switch, how pistons move.
 
-use fluidcraft_model::{Actuation, ComponentKind};
+use std::collections::HashMap;
+
+use fluidcraft_model::{Actuator, ComponentKind, Exhaust, PortRole, ValveSpec};
 
 use crate::{ATM, Edge, Node, P_ATM, PartView};
 
@@ -11,9 +13,10 @@ const C_THROTTLE_FULL: f64 = 0.8e-8;
 const C_CHECK: f64 = 0.8e-8;
 const C_LOGIC: f64 = 0.6e-8;
 const C_CYLINDER_PORT: f64 = 1.5e-8;
+const C_SILENCER: f64 = 1.2e-8;
 /// Check valve cracking pressure, Pa.
 const CHECK_CRACK: f64 = 0.1e5;
-/// Spool travel time between the two positions, s.
+/// Spool travel time between two adjacent positions, s.
 const T_SWITCH: f64 = 0.008;
 /// Pilot switching hysteresis (gauge Pa): switch on above, release below.
 const PILOT_ON: f64 = 1.8e5;
@@ -22,31 +25,94 @@ const PILOT_OFF: f64 = 1.2e5;
 const LOGIC_DEADBAND: f64 = 500.0;
 /// Piston speed below which the piston is considered at rest, m/s.
 const V_REST: f64 = 1.0e-4;
+/// A roller is operated while the rod is within this distance of its mark, m.
+const MARK_WINDOW: f64 = 1.0e-3;
+
+/// Mark labels → dense ids, shared by cylinders (which set them) and rollers (which read them).
+#[derive(Default)]
+pub(crate) struct Marks {
+    ids: HashMap<String, usize>,
+}
+
+impl Marks {
+    pub fn id(&mut self, label: &str) -> usize {
+        let n = self.ids.len();
+        *self.ids.entry(label.to_string()).or_insert(n)
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+}
 
 pub(crate) enum Part {
     Static,
     Gauge { node: usize },
-    Valve(Valve),
+    Valve(Box<Valve>),
     Logic(Logic),
     Cylinder(Cylinder),
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Pos {
-    Rest,
-    Actuated,
+/// Inputs on one side of a valve.
+#[derive(Default)]
+struct Side {
+    manual: bool,
+    pressed: bool,
+    pilot: Option<usize>,
+    pilot_on: bool,
+    rollers: Vec<usize>,
+    spring: bool,
+}
+
+impl Side {
+    fn build(actuators: &[Actuator], pilot: Option<usize>, marks: &mut Marks) -> Self {
+        let mut s = Side::default();
+        for a in actuators {
+            match a {
+                Actuator::PushButton | Actuator::Lever => s.manual = true,
+                Actuator::Roller { mark } => {
+                    if !mark.is_empty() {
+                        s.rollers.push(marks.id(mark));
+                    }
+                }
+                Actuator::Pilot => s.pilot = pilot,
+                Actuator::Spring => s.spring = true,
+            }
+        }
+        s
+    }
+
+    /// Whether this side is signalling now (springs do not count). With a detent the manual
+    /// actuator is handled by [`Valve::set_pressed`] instead.
+    fn active(&mut self, gauge: &dyn Fn(usize) -> f64, marks: &[bool], detent: bool) -> bool {
+        if let Some(n) = self.pilot {
+            let p = gauge(n);
+            if p > PILOT_ON {
+                self.pilot_on = true;
+            } else if p < PILOT_OFF {
+                self.pilot_on = false;
+            }
+        }
+        let manual = self.manual && self.pressed && !detent;
+        let roller = self
+            .rollers
+            .iter()
+            .any(|m| marks.get(*m).copied().unwrap_or(false));
+        manual || self.pilot_on || roller
+    }
 }
 
 pub(crate) struct Valve {
-    actuation: Actuation,
+    three: bool,
+    detent: bool,
+    /// 2 positions: 0 = box b (rest) ..= 1 = box a. 3 positions: -1 = b, 0 = c, 1 = a.
     spool: f64,
-    pressed: bool,
-    latched: bool,
-    /// Pilot that switches to the actuated position (12 on a 3/2, 14 on a 5/2).
-    pilot_on: Option<usize>,
-    /// Pilot that switches back (12 on a double-pilot 5/2).
-    pilot_off: Option<usize>,
-    passages: Vec<(usize, Pos)>,
+    /// Position the detent holds, once something has moved the valve.
+    held: Option<f64>,
+    left: Side,
+    right: Side,
+    /// Edge, box index (0 = a, 1 = c or b, 2 = b), conductance factor.
+    passages: Vec<(usize, usize, f64)>,
 }
 
 pub(crate) struct Logic {
@@ -72,6 +138,8 @@ pub(crate) struct Cylinder {
     dead_b: f64,
     x: f64,
     v: f64,
+    /// Mark id and position, m.
+    marks: Vec<(usize, f64)>,
 }
 
 fn push(edges: &mut Vec<Edge>, e: Edge) -> usize {
@@ -83,12 +151,34 @@ fn port(ports: &[usize], i: usize) -> usize {
     ports.get(i).copied().unwrap_or(ATM)
 }
 
+/// Series combination of two sonic conductances (flows add in quadrature).
+fn series(a: f64, b: f64) -> f64 {
+    if a <= 0.0 || b <= 0.0 {
+        return 0.0;
+    }
+    1.0 / (1.0 / (a * a) + 1.0 / (b * b)).sqrt()
+}
+
+/// Conductance factor for a passage that ends in an open exhaust port with `fitting`.
+fn exhaust_factor(fitting: Exhaust) -> f64 {
+    let c = match fitting {
+        Exhaust::Plain => return 1.0,
+        Exhaust::Silencer => C_SILENCER,
+        Exhaust::Throttled { opening_pct } => {
+            C_THROTTLE_FULL * (opening_pct / 100.0).clamp(0.0, 1.0)
+        }
+        Exhaust::Plugged => 0.0,
+    };
+    series(C_VALVE, c) / C_VALVE
+}
+
 impl Part {
     pub fn build(
         kind: &ComponentKind,
         ports: &[usize],
         nodes: &mut Vec<Node>,
         edges: &mut Vec<Edge>,
+        marks: &mut Marks,
     ) -> Self {
         match kind {
             ComponentKind::AirSupply { pressure_bar } => {
@@ -97,38 +187,8 @@ impl Part {
                 push(edges, Edge::new(src, port(ports, 0), C_SUPPLY));
                 Part::Static
             }
-            ComponentKind::Valve32 {
-                actuation,
-                normally_open,
-            } => {
-                let (p1, p2, p3) = (port(ports, 0), port(ports, 1), port(ports, 2));
-                let (supply_pos, exhaust_pos) = if *normally_open {
-                    (Pos::Rest, Pos::Actuated)
-                } else {
-                    (Pos::Actuated, Pos::Rest)
-                };
-                let passages = vec![
-                    (push(edges, Edge::new(p1, p2, 0.0)), supply_pos),
-                    (push(edges, Edge::new(p2, p3, 0.0)), exhaust_pos),
-                ];
-                let pilot = ports.get(3).copied();
-                Part::Valve(Valve::new(*actuation, pilot, None, passages))
-            }
-            ComponentKind::Valve52 { actuation } => {
-                let p = |i| port(ports, i);
-                let (p1, p2, p3, p4, p5) = (p(0), p(1), p(2), p(3), p(4));
-                let passages = vec![
-                    (push(edges, Edge::new(p1, p2, 0.0)), Pos::Rest),
-                    (push(edges, Edge::new(p4, p5, 0.0)), Pos::Rest),
-                    (push(edges, Edge::new(p1, p4, 0.0)), Pos::Actuated),
-                    (push(edges, Edge::new(p2, p3, 0.0)), Pos::Actuated),
-                ];
-                Part::Valve(Valve::new(
-                    *actuation,
-                    ports.get(5).copied(),
-                    ports.get(6).copied(),
-                    passages,
-                ))
+            ComponentKind::Valve(spec) => {
+                Part::Valve(Box::new(Valve::build(spec, ports, edges, marks)))
             }
             ComponentKind::SingleActingCylinder {
                 bore_mm,
@@ -136,6 +196,7 @@ impl Part {
                 stroke_mm,
                 load_kg,
                 spring_n,
+                marks: m,
             } => Part::Cylinder(Cylinder::build(
                 CylinderSpec {
                     bore: bore_mm / 1000.0,
@@ -143,6 +204,10 @@ impl Part {
                     stroke: stroke_mm / 1000.0,
                     load: *load_kg,
                     spring: *spring_n,
+                    marks: m
+                        .iter()
+                        .map(|m| (marks.id(&m.label), m.position_mm / 1000.0))
+                        .collect(),
                 },
                 port(ports, 0),
                 None,
@@ -154,6 +219,7 @@ impl Part {
                 rod_mm,
                 stroke_mm,
                 load_kg,
+                marks: m,
             } => Part::Cylinder(Cylinder::build(
                 CylinderSpec {
                     bore: bore_mm / 1000.0,
@@ -161,6 +227,10 @@ impl Part {
                     stroke: stroke_mm / 1000.0,
                     load: *load_kg,
                     spring: 0.0,
+                    marks: m
+                        .iter()
+                        .map(|m| (marks.id(&m.label), m.position_mm / 1000.0))
+                        .collect(),
                 },
                 port(ports, 0),
                 Some(port(ports, 1)),
@@ -205,16 +275,17 @@ impl Part {
         }
     }
 
-    pub fn is_manual(&self) -> bool {
-        matches!(self, Part::Valve(v) if v.actuation.is_manual())
+    /// Which sides have manual actuators: (left, right).
+    pub fn manual_sides(&self) -> (bool, bool) {
+        match self {
+            Part::Valve(v) => (v.left.manual, v.right.manual),
+            _ => (false, false),
+        }
     }
 
-    pub fn set_pressed(&mut self, pressed: bool) {
+    pub fn set_pressed(&mut self, left: bool, pressed: bool) {
         if let Part::Valve(v) = self {
-            if v.actuation == Actuation::Toggle && pressed && !v.pressed {
-                v.latched = !v.latched;
-            }
-            v.pressed = pressed;
+            v.set_pressed(left, pressed);
         }
     }
 
@@ -223,7 +294,10 @@ impl Part {
         match self {
             Part::Static => PartView::None,
             Part::Gauge { node } => PartView::Gauge { bar: gauge(*node) },
-            Part::Valve(v) => PartView::Valve { spool: v.spool },
+            Part::Valve(v) => PartView::Valve {
+                spool: v.spool,
+                three_position: v.three,
+            },
             Part::Logic(l) => PartView::Logic { open_input: l.open },
             Part::Cylinder(c) => PartView::Cylinder {
                 position: if c.stroke > 0.0 { c.x / c.stroke } else { 0.0 },
@@ -232,10 +306,23 @@ impl Part {
         }
     }
 
-    pub fn update_edges(&mut self, dt: f64, nodes: &[Node], edges: &mut [Edge]) {
+    /// Set the marks this cylinder's rod is at.
+    pub fn mark_activity(&self, active: &mut [bool]) {
+        if let Part::Cylinder(c) = self {
+            for (id, at) in &c.marks {
+                if (c.x - at).abs() <= MARK_WINDOW
+                    && let Some(a) = active.get_mut(*id)
+                {
+                    *a = true;
+                }
+            }
+        }
+    }
+
+    pub fn update_edges(&mut self, dt: f64, nodes: &[Node], marks: &[bool], edges: &mut [Edge]) {
         let gauge = |n: usize| nodes.get(n).map_or(0.0, |n| n.p - P_ATM);
         match self {
-            Part::Valve(v) => v.update(dt, &gauge, edges),
+            Part::Valve(v) => v.update(dt, &gauge, marks, edges),
             Part::Logic(l) => l.update(&gauge, edges),
             Part::Static | Part::Gauge { .. } | Part::Cylinder(_) => {}
         }
@@ -249,71 +336,154 @@ impl Part {
 }
 
 impl Valve {
-    fn new(
-        actuation: Actuation,
-        pilot_on: Option<usize>,
-        pilot_off: Option<usize>,
-        passages: Vec<(usize, Pos)>,
-    ) -> Self {
+    fn build(spec: &ValveSpec, ports: &[usize], edges: &mut Vec<Edge>, marks: &mut Marks) -> Self {
+        let defs = spec.ports();
+        let main = defs.iter().filter(|d| d.role != PortRole::Pilot).count();
+        let left_pilot = spec.has_left_pilot().then(|| port(ports, main));
+        let right_pilot = spec
+            .has_right_pilot()
+            .then(|| port(ports, main + usize::from(spec.has_left_pilot())));
+        let factor = |i: usize| -> f64 {
+            // An exhaust fitting only matters while the port is open (no line).
+            match spec.exhaust_for(i) {
+                Some(fitting) if port(ports, i) == ATM => exhaust_factor(fitting),
+                _ => 1.0,
+            }
+        };
+        let mut passages = Vec::new();
+        for (b, paths) in spec.boxes().iter().enumerate() {
+            for (from, to) in &paths.flows {
+                let f = factor(*from).min(factor(*to));
+                let mut edge = Edge::new(port(ports, *from), port(ports, *to), 0.0);
+                edge.vents = spec.exhaust_for(*from).is_some() || spec.exhaust_for(*to).is_some();
+                let e = push(edges, edge);
+                passages.push((e, b, f));
+            }
+        }
         Self {
-            actuation,
+            three: spec.ways.positions() == 3,
+            detent: spec.detent,
             spool: 0.0,
-            pressed: false,
-            latched: false,
-            pilot_on,
-            pilot_off,
+            held: None,
+            left: Side::build(&spec.left, left_pilot, marks),
+            right: Side::build(&spec.right, right_pilot, marks),
             passages,
         }
     }
 
-    fn target(&mut self, gauge: &dyn Fn(usize) -> f64) -> f64 {
-        let on = |v: bool| if v { 1.0 } else { 0.0 };
-        match self.actuation {
-            Actuation::PushButton => on(self.pressed),
-            Actuation::Toggle => on(self.latched),
-            Actuation::Pilot | Actuation::DoublePilot => {
-                let p_on = self.pilot_on.map_or(0.0, gauge);
-                match self.pilot_off {
-                    // Memory valve: each side wins only when the other is not signalling.
-                    Some(off) if self.actuation == Actuation::DoublePilot => {
-                        let p_off = gauge(off);
-                        if p_on > PILOT_ON && p_off < PILOT_OFF {
-                            self.latched = true;
-                        } else if p_off > PILOT_ON && p_on < PILOT_OFF {
-                            self.latched = false;
-                        }
+    /// Position selected by the left (box a) or right (box b) side.
+    fn side_position(&self, left: bool) -> f64 {
+        match (left, self.three) {
+            (true, _) => 1.0,
+            (false, true) => -1.0,
+            (false, false) => 0.0,
+        }
+    }
+
+    fn set_pressed(&mut self, left: bool, pressed: bool) {
+        let this = if left {
+            &mut self.left
+        } else {
+            &mut self.right
+        };
+        if !this.manual {
+            return;
+        }
+        let was = this.pressed;
+        this.pressed = pressed;
+        if self.detent && pressed && !was {
+            // A click moves the valve to this side's position, or back from it: to the centre
+            // of a 3-position valve, to the other position of a 2-position one.
+            let mine = self.side_position(left);
+            let current = self.held.unwrap_or(self.spool);
+            let back = if self.three {
+                0.0
+            } else {
+                self.side_position(!left)
+            };
+            self.held = Some(if (current - mine).abs() < 0.5 {
+                back
+            } else {
+                mine
+            });
+        }
+    }
+
+    fn target(&mut self, gauge: &dyn Fn(usize) -> f64, marks: &[bool]) -> f64 {
+        let l = self.left.active(gauge, marks, self.detent);
+        let r = self.right.active(gauge, marks, self.detent);
+        let (a, rest_b) = if self.three { (1.0, -1.0) } else { (1.0, 0.0) };
+        let target = match (l, r) {
+            (true, false) => Some(a),
+            (false, true) => Some(rest_b),
+            _ => None,
+        };
+        if self.detent {
+            // A signal overpowers the detent, which then holds the new position.
+            if let Some(t) = target {
+                self.held = Some(t);
+            }
+            if let Some(h) = self.held {
+                return h;
+            }
+        }
+        match (l, r) {
+            (true, false) => a,
+            (false, true) => rest_b,
+            // Both signalling, or neither with no spring: the valve stays where it is (memory).
+            (true, true) => self.spool,
+            (false, false) => {
+                if self.three {
+                    if self.left.spring || self.right.spring {
+                        0.0
+                    } else {
+                        self.spool
                     }
-                    _ => {
-                        if p_on > PILOT_ON {
-                            self.latched = true;
-                        } else if p_on < PILOT_OFF {
-                            self.latched = false;
-                        }
-                    }
+                } else if self.right.spring {
+                    0.0
+                } else if self.left.spring {
+                    1.0
+                } else {
+                    self.spool
                 }
-                on(self.latched)
             }
         }
     }
 
-    fn update(&mut self, dt: f64, gauge: &dyn Fn(usize) -> f64, edges: &mut [Edge]) {
-        let target = self.target(gauge);
+    fn update(
+        &mut self,
+        dt: f64,
+        gauge: &dyn Fn(usize) -> f64,
+        marks: &[bool],
+        edges: &mut [Edge],
+    ) {
+        let target = self.target(gauge, marks);
         let step = dt / T_SWITCH;
         self.spool = if self.spool < target {
             (self.spool + step).min(target)
         } else {
             (self.spool - step).max(target)
         };
-        // Closed centre while the spool crosses over, so supply never shorts to exhaust.
-        let rest = (1.0 - 2.0 * self.spool).clamp(0.0, 1.0);
-        let act = (2.0 * self.spool - 1.0).clamp(0.0, 1.0);
-        for (e, pos) in &self.passages {
+        // Each box is open only near its own position, so the spool passes through a
+        // closed overlap when it changes over and supply never shorts to exhaust.
+        let s = self.spool;
+        let open = |b: usize| -> f64 {
+            let f = if self.three {
+                match b {
+                    0 => 2.0 * s - 1.0,
+                    1 => 1.0 - 2.0 * s.abs(),
+                    _ => -2.0 * s - 1.0,
+                }
+            } else if b == 0 {
+                2.0 * s - 1.0
+            } else {
+                1.0 - 2.0 * s
+            };
+            f.clamp(0.0, 1.0)
+        };
+        for (e, b, factor) in &self.passages {
             if let Some(edge) = edges.get_mut(*e) {
-                edge.c = C_VALVE
-                    * match pos {
-                        Pos::Rest => rest,
-                        Pos::Actuated => act,
-                    };
+                edge.c = C_VALVE * factor * open(*b);
             }
         }
     }
@@ -324,11 +494,9 @@ impl Logic {
         let (p0, p1) = (gauge(self.inputs[0]), gauge(self.inputs[1]));
         // OR: the higher input pushes the ball over and blocks the other side.
         // AND: the higher input is blocked, so the lower one reaches the outlet.
-        let first_higher = p0 > p1 + LOGIC_DEADBAND;
-        let second_higher = p1 > p0 + LOGIC_DEADBAND;
-        if first_higher {
+        if p0 > p1 + LOGIC_DEADBAND {
             self.open = if self.or { 0 } else { 1 };
-        } else if second_higher {
+        } else if p1 > p0 + LOGIC_DEADBAND {
             self.open = if self.or { 1 } else { 0 };
         }
         for (i, e) in self.edges.iter().enumerate() {
@@ -345,6 +513,7 @@ pub(crate) struct CylinderSpec {
     pub stroke: f64,
     pub load: f64,
     pub spring: f64,
+    pub marks: Vec<(usize, f64)>,
 }
 
 impl Cylinder {
@@ -390,6 +559,7 @@ impl Cylinder {
             dead_b,
             x: 0.0,
             v: 0.0,
+            marks: s.marks,
         }
     }
 
