@@ -4,7 +4,7 @@ use egui::{Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use fluidcraft_model::{Command, Component, ComponentId, ComponentKind, LineId, Point, PortRef};
 use fluidcraft_sim::PartView;
 
-use crate::routing::{distance_to_polyline, port_dir, route};
+use crate::routing::{distance_to_polyline, drag_segment, nearest_segment, port_dir, route};
 use crate::symbols::{self, Pen, bounds};
 use crate::view::Xf;
 use crate::{Drag, FluidApp, Selection, Theme};
@@ -32,6 +32,9 @@ impl FluidApp {
         let xf = Xf::new(rect.min, self.view);
         let hover = response.hover_pos();
         let hit = hover.map_or(Hit::Empty, |p| self.hit(&xf, p));
+        if let Some(h) = hover {
+            self.pointer_sheet = Some(xf.to_sheet(h));
+        }
 
         if self.sim.is_some() {
             self.simulation_input(ui, &response, &xf, hit);
@@ -102,10 +105,10 @@ impl FluidApp {
 
     fn component_at(&self, c: &Component) -> Component {
         let mut c = c.clone();
-        if let Drag::Move { id, to, .. } = self.drag
-            && id == c.id
+        if let Drag::Move { ids, delta, .. } = &self.drag
+            && ids.contains(&c.id)
         {
-            c.pos = to;
+            c.pos = c.pos.add(*delta);
         }
         c
     }
@@ -156,13 +159,106 @@ impl FluidApp {
         let doc = &self.editor.doc;
         let ca = self.component_at(doc.component(l.a.component)?);
         let cb = self.component_at(doc.component(l.b.component)?);
+        let waypoints = match &self.drag {
+            // A line between two moving components moves its bends along.
+            Drag::Move { ids, delta, .. }
+                if ids.contains(&l.a.component) && ids.contains(&l.b.component) =>
+            {
+                l.waypoints.iter().map(|w| w.add(*delta)).collect()
+            }
+            Drag::Segment {
+                line,
+                index,
+                route,
+                to,
+            } if *line == l.id => drag_segment(route, *index, *to),
+            _ => l.waypoints.clone(),
+        };
         Some(route(
             ca.port_position(l.a.port)?,
             port_dir(&ca, l.a.port),
             cb.port_position(l.b.port)?,
             port_dir(&cb, l.b.port),
-            &l.waypoints,
+            &waypoints,
         ))
+    }
+
+    /// Components whose symbol centre lies inside the screen rectangle `r`.
+    fn components_in(&self, xf: &Xf, r: Rect) -> Vec<ComponentId> {
+        self.editor
+            .doc
+            .components
+            .iter()
+            .filter(|c| {
+                let (min, max) = bounds(&c.kind);
+                let centre = Point::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0);
+                r.contains(xf.to_screen(c.pos.add(centre.rotated(c.rotation))))
+            })
+            .map(|c| c.id)
+            .collect()
+    }
+
+    fn finish_drag(&mut self, xf: &Xf, hit: Hit) {
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::Move { ids, delta, .. } => {
+                if delta == Point::default() {
+                    return;
+                }
+                let doc = &self.editor.doc;
+                let mut cmds: Vec<Command> = ids
+                    .iter()
+                    .filter_map(|id| doc.component(*id))
+                    .map(|c| Command::MoveComponent {
+                        id: c.id,
+                        pos: c.pos.add(delta),
+                    })
+                    .collect();
+                cmds.extend(
+                    doc.lines
+                        .iter()
+                        .filter(|l| {
+                            !l.waypoints.is_empty()
+                                && ids.contains(&l.a.component)
+                                && ids.contains(&l.b.component)
+                        })
+                        .map(|l| Command::SetWaypoints {
+                            id: l.id,
+                            waypoints: l.waypoints.iter().map(|w| w.add(delta)).collect(),
+                        }),
+                );
+                self.run_all(cmds);
+            }
+            Drag::Wire { from } => {
+                if let Hit::Port(to) = hit {
+                    if to != from {
+                        self.run(Command::Connect { a: from, b: to });
+                    }
+                } else {
+                    self.status = "Drop the line on a port to connect it.".into();
+                }
+            }
+            Drag::Box { start, now, add } => {
+                let mut ids = self.components_in(xf, Rect::from_two_pos(start, now));
+                if add {
+                    ids.extend(self.selected_components());
+                }
+                self.selection = Selection::of(ids);
+            }
+            Drag::Segment {
+                line,
+                index,
+                route,
+                to,
+            } => {
+                let waypoints = drag_segment(&route, index, to);
+                self.run(Command::SetWaypoints {
+                    id: line,
+                    waypoints,
+                });
+                self.selection = Selection::Line(line);
+            }
+            Drag::Pan | Drag::None => {}
+        }
     }
 
     // ---------------------------------------------------------------- input
@@ -183,59 +279,83 @@ impl FluidApp {
             }
             return;
         }
+        let shift = ui.input(|i| i.modifiers.shift);
         if response.drag_started_by(egui::PointerButton::Primary) {
             let start = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
             match self.hit(xf, start) {
                 Hit::Port(p) => self.drag = Drag::Wire { from: p },
                 Hit::Component(id) => {
-                    self.selection = Selection::Component(id);
-                    if let Some(c) = self.editor.doc.component(id) {
-                        let grab = xf.to_sheet(start).sub(c.pos);
-                        self.drag = Drag::Move {
-                            id,
-                            grab,
-                            to: c.pos,
+                    // Dragging part of a selection moves all of it.
+                    if !self.is_selected(id) {
+                        self.selection = Selection::Component(id);
+                    }
+                    self.drag = Drag::Move {
+                        ids: self.selected_components(),
+                        start: xf.to_sheet(start),
+                        delta: Point::default(),
+                    };
+                }
+                Hit::Line(line) => {
+                    let sheet = xf.to_sheet(start);
+                    let found = self
+                        .editor
+                        .doc
+                        .lines
+                        .iter()
+                        .find(|l| l.id == line)
+                        .and_then(|l| self.line_route(l))
+                        .and_then(|r| nearest_segment(sheet, &r).map(|i| (r, i)));
+                    if let Some((route, index)) = found {
+                        self.selection = Selection::Line(line);
+                        self.drag = Drag::Segment {
+                            line,
+                            index,
+                            route,
+                            to: sheet.snapped(),
                         };
                     }
                 }
-                Hit::Line(_) | Hit::Empty => self.drag = Drag::Pan,
+                Hit::Empty => {
+                    self.drag = Drag::Box {
+                        start,
+                        now: start,
+                        add: shift,
+                    }
+                }
             }
         }
-        if let (Drag::Move { grab, to, .. }, Some(p)) = (&mut self.drag, pointer)
-            && response.dragged()
+        if response.dragged()
+            && let Some(p) = pointer
         {
-            let target = xf.to_sheet(p).sub(*grab).snapped();
-            if target.is_valid() {
-                *to = target;
+            let sheet = xf.to_sheet(p);
+            match &mut self.drag {
+                Drag::Move { start, delta, .. } => {
+                    let d = sheet.sub(*start).snapped();
+                    if d.is_valid() {
+                        *delta = d;
+                    }
+                }
+                Drag::Box { now, .. } => *now = p,
+                Drag::Segment { to, .. } => {
+                    if sheet.is_valid() {
+                        *to = sheet.snapped();
+                    }
+                }
+                Drag::Wire { .. } | Drag::Pan | Drag::None => {}
             }
         }
         if response.drag_stopped() {
-            match std::mem::replace(&mut self.drag, Drag::None) {
-                Drag::Move { id, to, .. } => {
-                    let moved = self.editor.doc.component(id).is_some_and(|c| c.pos != to);
-                    if moved {
-                        self.run(Command::MoveComponent { id, pos: to });
-                    }
-                }
-                Drag::Wire { from } => {
-                    if let Hit::Port(to) = hit {
-                        if to != from {
-                            self.run(Command::Connect { a: from, b: to });
-                        }
-                    } else {
-                        self.status = "Drop the line on a port to connect it.".into();
-                    }
-                }
-                Drag::Pan | Drag::None => {}
-            }
+            self.finish_drag(xf, hit);
         }
         if response.clicked() {
-            self.selection = match hit {
-                Hit::Component(id) => Selection::Component(id),
-                Hit::Port(p) => Selection::Component(p.component),
-                Hit::Line(id) => Selection::Line(id),
-                Hit::Empty => Selection::None,
-            };
+            match hit {
+                Hit::Component(id) if shift => self.toggle_selected(id),
+                Hit::Component(id) => self.selection = Selection::Component(id),
+                Hit::Port(p) => self.selection = Selection::Component(p.component),
+                Hit::Line(id) => self.selection = Selection::Line(id),
+                Hit::Empty if shift => {}
+                Hit::Empty => self.selection = Selection::None,
+            }
         }
         if response.double_clicked()
             && let Hit::Component(id) = hit
@@ -481,7 +601,7 @@ impl FluidApp {
                 .sim
                 .as_ref()
                 .map_or(PartView::None, |s| s.sim.view(c.id));
-            let selected = self.selection == Selection::Component(c.id);
+            let selected = self.is_selected(c.id);
             let hovered = matches!(hit, Hit::Component(id) if id == c.id);
             let paused = self.sim.as_ref().is_some_and(|s| s.paused);
             let operable = self.sim.as_ref().is_some_and(|s| {
@@ -574,6 +694,16 @@ impl FluidApp {
         hover: Option<Pos2>,
         hit: Hit,
     ) {
+        if let Drag::Box { start, now, .. } = &self.drag {
+            let r = Rect::from_two_pos(*start, *now);
+            painter.rect_filled(r, 0.0, theme.selected.gamma_multiply(0.12));
+            painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.0, theme.selected),
+                egui::StrokeKind::Inside,
+            );
+        }
         if let Hit::Port(p) = hit
             && let Some(s) = self.port_screen(xf, p)
         {

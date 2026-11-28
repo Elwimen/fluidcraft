@@ -13,6 +13,7 @@
 
 mod canvas;
 mod diagram;
+mod edit;
 pub mod examples;
 mod panels;
 mod routing;
@@ -38,11 +39,13 @@ pub enum FileAction {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
     None,
     Component(ComponentId),
     Line(LineId),
+    /// Two or more components.
+    Many(Vec<ComponentId>),
 }
 
 pub(crate) struct SimState {
@@ -53,15 +56,29 @@ pub(crate) struct SimState {
 
 pub(crate) enum Drag {
     None,
+    /// Moving the selected components by `delta` (snapped to the grid).
     Move {
-        id: ComponentId,
-        grab: Point,
-        to: Point,
+        ids: Vec<ComponentId>,
+        start: Point,
+        delta: Point,
     },
     Wire {
         from: fluidcraft_model::PortRef,
     },
     Pan,
+    /// Rubber-band selection between two screen points.
+    Box {
+        start: egui::Pos2,
+        now: egui::Pos2,
+        add: bool,
+    },
+    /// Moving one segment of a line sideways.
+    Segment {
+        line: LineId,
+        index: usize,
+        route: Vec<Point>,
+        to: Point,
+    },
 }
 
 pub struct FluidApp {
@@ -84,6 +101,9 @@ pub struct FluidApp {
     pub(crate) diagram_valves: bool,
     /// The diagram of the last run, kept after the simulation stops.
     pub(crate) last_history: Option<fluidcraft_sim::History>,
+    pub(crate) clipboard: Option<fluidcraft_model::Clip>,
+    /// Sheet position of the pointer the last time it was over the sheet.
+    pub(crate) pointer_sheet: Option<Point>,
 }
 
 impl Default for FluidApp {
@@ -117,6 +137,8 @@ impl FluidApp {
             diagram_window: 10.0,
             diagram_valves: false,
             last_history: None,
+            clipboard: None,
+            pointer_sheet: None,
         }
     }
 
@@ -215,17 +237,6 @@ impl FluidApp {
         }
     }
 
-    pub(crate) fn delete_selection(&mut self) {
-        match self.selection {
-            Selection::Component(id) => self.run(Command::RemoveComponent { id }),
-            Selection::Line(id) => self.run(Command::RemoveLine { id }),
-            Selection::None => return,
-        }
-        if self.sim.is_none() {
-            self.selection = Selection::None;
-        }
-    }
-
     fn shortcuts(&mut self, ctx: &egui::Context) -> Option<FileAction> {
         let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
         let cmd_shift = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
@@ -245,6 +256,9 @@ impl FluidApp {
         }
         if let Some(ask) = save {
             return self.save_action(ask);
+        }
+        if !text_focus && self.sim.is_none() {
+            self.clipboard_shortcuts(ctx);
         }
         let (undo, redo, f5, space, del, rot, esc) = ctx.input_mut(|i| {
             (
@@ -283,6 +297,50 @@ impl FluidApp {
             self.selection = Selection::None;
         }
         None
+    }
+
+    /// Ctrl+C / X / V arrive as clipboard events (the system clipboard is involved);
+    /// Ctrl+D and Ctrl+A are plain shortcuts.
+    fn clipboard_shortcuts(&mut self, ctx: &egui::Context) {
+        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+        let (events, duplicate, all) = ctx.input_mut(|i| {
+            (
+                i.events.clone(),
+                i.consume_shortcut(&cmd(Key::D)),
+                i.consume_shortcut(&cmd(Key::A)),
+            )
+        });
+        for e in events {
+            match e {
+                egui::Event::Copy => {
+                    if let Some(text) = self.copy_selection() {
+                        ctx.copy_text(text);
+                    }
+                }
+                egui::Event::Cut => {
+                    if let Some(text) = self.copy_selection() {
+                        ctx.copy_text(text);
+                        self.delete_selection();
+                    }
+                }
+                egui::Event::Paste(text) => {
+                    // Text from outside FluidCraft is ignored; fall back to our own clipboard.
+                    match fluidcraft_model::Clip::from_text(&text)
+                        .or_else(|| self.clipboard.clone())
+                    {
+                        Some(clip) => self.paste(clip, true),
+                        None => self.status = "Nothing to paste.".into(),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if duplicate {
+            self.duplicate_selection();
+        }
+        if all {
+            self.select_all();
+        }
     }
 
     pub(crate) fn toggle_pause(&mut self) {
@@ -324,12 +382,6 @@ impl FluidApp {
         self.selection = Selection::None;
     }
 
-    pub(crate) fn rotate_selection(&mut self) {
-        if let Selection::Component(id) = self.selection {
-            self.run(Command::RotateComponent { id });
-        }
-    }
-
     pub(crate) fn new_circuit(&mut self) {
         self.load(Document::default(), None);
         self.status = "New circuit.".into();
@@ -360,7 +412,7 @@ impl FluidApp {
         egui::Panel::right("properties")
             .default_size(250.0)
             .show(ui, |ui| self.properties(ui));
-        let selection = self.selection;
+        let selection = self.selection.clone();
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, &theme));
         if self.selection != selection {
             // The panels were drawn before the sheet changed the selection this frame.
@@ -429,7 +481,54 @@ impl FluidApp {
                     ui.close();
                 }
                 ui.separator();
+                let comps = !self.selected_components().is_empty();
                 let has_sel = self.selection != Selection::None;
+                if ui
+                    .add_enabled(editing && comps, egui::Button::new("Cut  Ctrl+X"))
+                    .clicked()
+                {
+                    if let Some(text) = self.copy_selection() {
+                        ui.ctx().copy_text(text);
+                        self.delete_selection();
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(comps, egui::Button::new("Copy  Ctrl+C"))
+                    .clicked()
+                {
+                    if let Some(text) = self.copy_selection() {
+                        ui.ctx().copy_text(text);
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        editing && self.clipboard.is_some(),
+                        egui::Button::new("Paste  Ctrl+V"),
+                    )
+                    .clicked()
+                {
+                    if let Some(clip) = self.clipboard.clone() {
+                        self.paste(clip, false);
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(editing && comps, egui::Button::new("Duplicate  Ctrl+D"))
+                    .clicked()
+                {
+                    self.duplicate_selection();
+                    ui.close();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(editing, egui::Button::new("Select all  Ctrl+A"))
+                    .clicked()
+                {
+                    self.select_all();
+                    ui.close();
+                }
                 if ui
                     .add_enabled(editing && has_sel, egui::Button::new("Delete  Del"))
                     .clicked()
@@ -438,10 +537,7 @@ impl FluidApp {
                     ui.close();
                 }
                 if ui
-                    .add_enabled(
-                        editing && matches!(self.selection, Selection::Component(_)),
-                        egui::Button::new("Rotate  R"),
-                    )
+                    .add_enabled(editing && comps, egui::Button::new("Rotate  R"))
                     .clicked()
                 {
                     self.rotate_selection();
@@ -541,7 +637,7 @@ impl FluidApp {
             }
             if ui
                 .add_enabled(
-                    editing && matches!(self.selection, Selection::Component(_)),
+                    editing && !self.selected_components().is_empty(),
                     egui::Button::new("⟳ Rotate"),
                 )
                 .clicked()
@@ -597,6 +693,54 @@ impl FluidApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_all_duplicate_undo_and_delete_many() {
+        let mut app = FluidApp::new();
+        let n = app.editor.doc.components.len();
+        let lines = app.editor.doc.lines.len();
+        assert!(n >= 3);
+        app.select_all();
+        assert_eq!(app.selected_components().len(), n);
+        app.duplicate_selection();
+        assert_eq!(app.editor.doc.components.len(), 2 * n);
+        assert_eq!(
+            app.editor.doc.lines.len(),
+            2 * lines,
+            "lines are copied too"
+        );
+        let copies = app.selected_components();
+        assert_eq!(copies.len(), n, "the copies become the selection");
+        assert!(
+            copies
+                .iter()
+                .all(|id| app.editor.doc.component(*id).is_some())
+        );
+        app.undo();
+        assert_eq!(
+            app.editor.doc.components.len(),
+            n,
+            "duplicate is one undo step"
+        );
+        app.select_all();
+        app.delete_selection();
+        assert!(app.editor.doc.components.is_empty());
+        assert!(app.editor.doc.lines.is_empty());
+        app.undo();
+        assert_eq!(
+            app.editor.doc.components.len(),
+            n,
+            "delete is one undo step"
+        );
+        // Shift-click toggling.
+        let first = app.editor.doc.components[0].id;
+        let second = app.editor.doc.components[1].id;
+        app.selection = Selection::Component(first);
+        app.toggle_selected(second);
+        assert_eq!(app.selected_components().len(), 2);
+        app.toggle_selected(first);
+        assert_eq!(app.selection, Selection::Component(second));
+    }
 
     #[test]
     fn reciprocation_example_cycles_once_started() {

@@ -77,8 +77,35 @@ impl FluidApp {
         }
         ui.heading("Properties");
         ui.add_space(4.0);
-        match self.selection {
+        match self.selection.clone() {
             Selection::Component(id) => self.component_properties(ui, id),
+            Selection::Many(ids) => {
+                ui.label(
+                    egui::RichText::new(format!("{} components selected", ids.len())).strong(),
+                );
+                ui.label(
+                    egui::RichText::new("Drag one of them to move them all.")
+                        .small()
+                        .weak(),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Copy").clicked()
+                        && let Some(text) = self.copy_selection()
+                    {
+                        ui.ctx().copy_text(text);
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        self.duplicate_selection();
+                    }
+                    if ui.button("⟳ Rotate").clicked() {
+                        self.rotate_selection();
+                    }
+                    if ui.button("🗑 Delete").clicked() {
+                        self.delete_selection();
+                    }
+                });
+            }
             Selection::Line(id) => {
                 ui.label("Tubing line");
                 if let Some(l) = self.editor.doc.lines.iter().find(|l| l.id == id) {
@@ -99,6 +126,23 @@ impl FluidApp {
                     ui.label(format!("From {}", name(l.a)));
                     ui.label(format!("To {}", name(l.b)));
                 }
+                let bent = self
+                    .editor
+                    .doc
+                    .lines
+                    .iter()
+                    .any(|l| l.id == id && !l.waypoints.is_empty());
+                ui.label(
+                    egui::RichText::new("Drag a segment of the line to move it.")
+                        .small()
+                        .weak(),
+                );
+                if bent && ui.button("Reset route").clicked() {
+                    self.run(Command::SetWaypoints {
+                        id,
+                        waypoints: Vec::new(),
+                    });
+                }
                 if ui.button("Delete line").clicked() {
                     self.delete_selection();
                 }
@@ -115,7 +159,10 @@ impl FluidApp {
                 for tip in [
                     "Drag from one port to another to lay a line.",
                     "Drag a component to move it; R or double-click rotates it.",
-                    "Scroll to zoom, drag the empty sheet to pan.",
+                    "Drag on the empty sheet to select several; Shift-click adds or removes.",
+                    "Ctrl+C, Ctrl+V and Ctrl+D copy, paste and duplicate.",
+                    "Drag a line segment to move it.",
+                    "Scroll to zoom; drag with the middle or right button to pan.",
                     "Ports without a line are open to atmosphere (red ring).",
                     "F5 starts the simulation; click pushbuttons and levers to operate valves.",
                 ] {

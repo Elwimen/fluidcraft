@@ -33,7 +33,12 @@ circuit is kept in the browser's local storage between visits.
 - Drag from one port to another to lay a line. A red ring marks a port with no line: in the
   simulation it is open to atmosphere.
 - **R** or double-click rotates, **Del** deletes, **Ctrl+Z / Ctrl+Y** undo and redo, scroll
-  zooms, dragging the empty sheet pans.
+  zooms, dragging with the middle or right button pans.
+- Drag on the empty sheet to select several components; Shift-click adds or removes one,
+  **Ctrl+A** selects all. Dragging any selected component moves the whole selection.
+- **Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D** copy, cut, paste (at the pointer) and duplicate,
+  lines included. The clipboard holds text, so circuits paste between windows and tabs.
+- Drag a segment of a line to move it; **Reset route** in the line's properties undoes bends.
 - **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a
   pushbutton valve, or click a lever valve to toggle it. A valve with manual actuators on
   both sides is operated on the side you click.

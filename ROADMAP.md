@@ -11,7 +11,7 @@
 - [x] Live simulation: animated spools and pistons, pressure-coloured lines, gauges,
       open-port leak warning, speed control
 - [x] Save / open `.fluidcraft.json`, built-in examples
-- [ ] Line bends (waypoints) editable in the UI
+- [x] Line bends: drag a segment; reset route
 - [x] Roller limit valves operated by named marks on a cylinder's stroke
 - [ ] Pressure regulator, FRL service unit, time-delay valve, quick-exhaust valve
 - [x] Displacement-step diagram panel (cylinders, optionally valves; kept after stopping)
@@ -20,7 +20,7 @@
       detent, exhaust fittings (plain, silencer, throttled, plugged)
 - [x] Live settings while simulating; switch valves by hand and single-step while paused
 - [ ] State diagram (pressures, switching signals) and diagram export
-- [ ] Multi-select, copy/paste, rubber-band selection
+- [x] Rubber-band and Shift-click multi-select, group move, copy / cut / paste / duplicate
 - [x] Web build (wasm, WebGL2) with browser open/save and local autosave
 
 ## M2: electro-pneumatics

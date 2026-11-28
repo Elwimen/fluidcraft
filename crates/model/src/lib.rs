@@ -16,7 +16,7 @@ pub mod document;
 pub mod geom;
 pub mod valve;
 
-pub use command::{Command, Editor};
+pub use command::{Clip, Command, Editor};
 pub use component::{ComponentKind, LibraryEntry, Mark, PortDef, PortRole};
 pub use document::{Component, ComponentId, Document, Line, LineId, PortRef};
 pub use geom::Point;

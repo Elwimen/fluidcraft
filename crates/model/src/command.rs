@@ -48,14 +48,116 @@ pub enum Command {
         id: LineId,
         waypoints: Vec<Point>,
     },
+    /// Add a group of components and the lines between them in one step (paste, duplicate).
+    Paste {
+        clip: Clip,
+    },
+}
+
+/// Components and lines copied from a circuit. Lines refer to components by their index in
+/// `components`, so a clip is independent of the ids in any document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub components: Vec<ClipComponent>,
+    #[serde(default)]
+    pub lines: Vec<ClipLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipComponent {
+    pub kind: ComponentKind,
+    pub pos: Point,
+    #[serde(default)]
+    pub rotation: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipLine {
+    pub a: (usize, usize),
+    pub b: (usize, usize),
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waypoints: Vec<Point>,
+}
+
+/// Marker key of clipboard text, so pasting arbitrary text is ignored.
+pub const CLIP_TAG: &str = "fluidcraft_clip";
+
+impl Clip {
+    /// Copy the given components and every line whose both ends are among them.
+    pub fn from_selection(doc: &Document, ids: &[ComponentId]) -> Self {
+        let comps: Vec<&Component> = ids.iter().filter_map(|id| doc.component(*id)).collect();
+        let index = |id: ComponentId| comps.iter().position(|c| c.id == id);
+        let lines = doc
+            .lines
+            .iter()
+            .filter_map(|l| {
+                Some(ClipLine {
+                    a: (index(l.a.component)?, l.a.port),
+                    b: (index(l.b.component)?, l.b.port),
+                    waypoints: l.waypoints.clone(),
+                })
+            })
+            .collect();
+        Clip {
+            components: comps
+                .iter()
+                .map(|c| ClipComponent {
+                    kind: c.kind.clone(),
+                    pos: c.pos,
+                    rotation: c.rotation,
+                })
+                .collect(),
+            lines,
+        }
+    }
+
+    /// Clipboard text: `{"fluidcraft_clip": 1, ...}`.
+    pub fn to_text(&self) -> String {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert(CLIP_TAG.into(), serde_json::json!(1));
+        }
+        v.to_string()
+    }
+
+    /// Parse clipboard text; `None` unless it is a FluidCraft clip.
+    pub fn from_text(text: &str) -> Option<Self> {
+        if text.len() > crate::document::MAX_FILE_BYTES {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        v.get(CLIP_TAG)?;
+        serde_json::from_value(v).ok()
+    }
+
+    /// Move every position by `d`.
+    pub fn offset(&mut self, d: Point) {
+        for c in &mut self.components {
+            c.pos = c.pos.add(d);
+        }
+        for l in &mut self.lines {
+            for w in &mut l.waypoints {
+                *w = w.add(d);
+            }
+        }
+    }
+
+    /// Top-left corner of the component origins.
+    pub fn min_corner(&self) -> Option<Point> {
+        self.components
+            .iter()
+            .map(|c| c.pos)
+            .reduce(|a, b| Point::new(a.x.min(b.x), a.y.min(b.y)))
+    }
 }
 
 /// What a successful command created, if anything.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Done,
     Component(ComponentId),
     Line(LineId),
+    Pasted(Vec<ComponentId>),
 }
 
 impl Document {
@@ -169,7 +271,57 @@ impl Document {
                 line.waypoints = waypoints;
                 Ok(Outcome::Done)
             }
+            Command::Paste { clip } => self.paste(clip),
         }
+    }
+}
+
+impl Document {
+    /// Add a clip atomically: on any error the document is left unchanged.
+    fn paste(&mut self, clip: Clip) -> Result<Outcome, ModelError> {
+        if self.components.len().saturating_add(clip.components.len()) > MAX_COMPONENTS {
+            return Err(ModelError::TooLarge("components"));
+        }
+        if self.lines.len().saturating_add(clip.lines.len()) > MAX_LINES {
+            return Err(ModelError::TooLarge("lines"));
+        }
+        let before = self.clone();
+        let result = (|| {
+            let mut ids = Vec::with_capacity(clip.components.len());
+            for c in clip.components {
+                match self.apply(Command::AddComponent {
+                    kind: c.kind,
+                    pos: c.pos,
+                    rotation: c.rotation,
+                })? {
+                    Outcome::Component(id) => ids.push(id),
+                    _ => return Err(ModelError::Parse("paste".into())),
+                }
+            }
+            for l in clip.lines {
+                let end = |(i, port): (usize, usize)| -> Result<PortRef, ModelError> {
+                    let component = *ids.get(i).ok_or(ModelError::InvalidValue {
+                        field: "lines",
+                        reason: format!("no component {i} in the clip"),
+                    })?;
+                    Ok(PortRef { component, port })
+                };
+                let (a, b) = (end(l.a)?, end(l.b)?);
+                if let Outcome::Line(id) = self.apply(Command::Connect { a, b })?
+                    && !l.waypoints.is_empty()
+                {
+                    self.apply(Command::SetWaypoints {
+                        id,
+                        waypoints: l.waypoints,
+                    })?;
+                }
+            }
+            Ok(Outcome::Pasted(ids))
+        })();
+        if result.is_err() {
+            *self = before;
+        }
+        result
     }
 }
 
@@ -455,6 +607,69 @@ mod tests {
             ed.doc.components[0].kind,
             ComponentKind::AirSupply { pressure_bar: 6.0 }
         );
+    }
+
+    #[test]
+    fn copy_and_paste_keeps_lines_and_is_one_undo_step() {
+        let mut ed = Editor::default();
+        let s = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let v = add(
+            &mut ed,
+            ComponentKind::Valve(ValveSpec::push_button(Ways::W32)),
+        );
+        let lonely = add(&mut ed, ComponentKind::Junction);
+        ed.execute(Command::Connect {
+            a: PortRef {
+                component: s,
+                port: 0,
+            },
+            b: PortRef {
+                component: v,
+                port: 0,
+            },
+        })
+        .unwrap();
+        ed.execute(Command::Connect {
+            a: PortRef {
+                component: v,
+                port: 1,
+            },
+            b: PortRef {
+                component: lonely,
+                port: 0,
+            },
+        })
+        .unwrap();
+        let mut clip = Clip::from_selection(&ed.doc, &[s, v]);
+        assert_eq!(clip.lines.len(), 1, "only lines inside the selection");
+        clip.offset(Point::new(20.0, 20.0));
+        let text = clip.to_text();
+        let back = Clip::from_text(&text).unwrap();
+        assert_eq!(back, clip);
+        assert!(
+            Clip::from_text("{\"components\":[]}").is_none(),
+            "needs the tag"
+        );
+        assert!(Clip::from_text("hello").is_none());
+        let out = ed.execute(Command::Paste { clip: back }).unwrap();
+        let Outcome::Pasted(ids) = out else { panic!() };
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ed.doc.components.len(), 5);
+        assert_eq!(ed.doc.lines.len(), 3);
+        ed.undo().unwrap();
+        assert_eq!(ed.doc.components.len(), 3);
+        // A clip with a line to a missing component changes nothing.
+        let bad = Clip {
+            components: vec![],
+            lines: vec![ClipLine {
+                a: (0, 0),
+                b: (1, 0),
+                waypoints: vec![],
+            }],
+        };
+        let before = ed.doc.clone();
+        assert!(ed.execute(Command::Paste { clip: bad }).is_err());
+        assert_eq!(ed.doc, before);
     }
 
     #[test]
