@@ -9,6 +9,24 @@ use crate::symbols::{self, Pen, bounds};
 use crate::view::Xf;
 use crate::{Drag, FluidApp, Selection, Theme};
 
+/// Port name as printed: hydraulic valves use P, T, A, B instead of 1, 3, 4, 2.
+pub(crate) fn port_label(
+    kind: &ComponentKind,
+    name: &'static str,
+    hydraulic: bool,
+) -> &'static str {
+    if !(hydraulic && matches!(kind, ComponentKind::Valve(_))) {
+        return name;
+    }
+    match name {
+        "1" => "P",
+        "2" => "B",
+        "3" => "T",
+        "4" => "A",
+        other => other,
+    }
+}
+
 /// Pick radius in screen pixels.
 const PICK_PX: f32 = 7.0;
 
@@ -599,8 +617,9 @@ impl FluidApp {
                 Some(false) => (theme.wire_idle, 1.2),
                 None => {
                     let bar = s.sim.port_bar(a);
+                    let full = if s.sim.is_hydraulic() { 100.0 } else { 6.0 };
                     (
-                        theme.pressure(bar),
+                        theme.pressure(bar, full),
                         if bar.abs() > 0.05 { 2.4 } else { 1.4 },
                     )
                 }
@@ -717,6 +736,7 @@ impl FluidApp {
                 zoom: xf.zoom,
                 color,
                 captions: true,
+                hydraulic: self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic,
                 energized: theme.energized,
                 lamp_on: theme.lamp_on,
             };
@@ -772,7 +792,7 @@ impl FluidApp {
                 pen.painter.text(
                     s + off * pen.zoom.min(2.0),
                     egui::Align2::LEFT_TOP,
-                    def.name,
+                    port_label(&c.kind, def.name, pen.hydraulic),
                     egui::FontId::proportional((6.5 * pen.zoom).clamp(7.0, 16.0)),
                     theme.text_dim,
                 );
@@ -835,6 +855,7 @@ impl FluidApp {
                 zoom: xf.zoom,
                 color: theme.ghost,
                 captions: false,
+                hydraulic: self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic,
                 energized: theme.energized,
                 lamp_on: theme.lamp_on,
             };

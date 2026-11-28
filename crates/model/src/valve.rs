@@ -23,10 +23,19 @@ pub enum Ways {
     W42,
     W52,
     W53,
+    /// 4/3-way, the usual hydraulic directional valve (P, T, A, B).
+    W43,
 }
 
 impl Ways {
-    pub const ALL: [Ways; 5] = [Ways::W22, Ways::W32, Ways::W42, Ways::W52, Ways::W53];
+    pub const ALL: [Ways; 6] = [
+        Ways::W22,
+        Ways::W32,
+        Ways::W42,
+        Ways::W43,
+        Ways::W52,
+        Ways::W53,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -35,17 +44,22 @@ impl Ways {
             Ways::W42 => "4/2-way",
             Ways::W52 => "5/2-way",
             Ways::W53 => "5/3-way",
+            Ways::W43 => "4/3-way",
         }
     }
 
     pub fn positions(self) -> usize {
-        if self == Ways::W53 { 3 } else { 2 }
+        if matches!(self, Ways::W53 | Ways::W43) {
+            3
+        } else {
+            2
+        }
     }
 
     /// Width of one position box.
     pub fn box_width(self) -> f32 {
         match self {
-            Ways::W22 | Ways::W32 | Ways::W42 => 30.0,
+            Ways::W22 | Ways::W32 | Ways::W42 | Ways::W43 => 30.0,
             Ways::W52 | Ways::W53 => 40.0,
         }
     }
@@ -65,16 +79,28 @@ pub enum Centre {
     Exhausted,
     /// Supply to both working ports.
     Pressurised,
+    /// Supply straight to tank, working ports blocked: the pump idles at low pressure.
+    Tandem,
+    /// Everything connected.
+    Open,
 }
 
 impl Centre {
-    pub const ALL: [Centre; 3] = [Centre::Closed, Centre::Exhausted, Centre::Pressurised];
+    pub const ALL: [Centre; 5] = [
+        Centre::Closed,
+        Centre::Exhausted,
+        Centre::Pressurised,
+        Centre::Tandem,
+        Centre::Open,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Centre::Closed => "Closed centre",
-            Centre::Exhausted => "Exhausted centre",
+            Centre::Exhausted => "Exhausted (float) centre",
             Centre::Pressurised => "Pressurised centre",
+            Centre::Tandem => "Tandem centre (P to T)",
+            Centre::Open => "Open centre",
         }
     }
 }
@@ -330,7 +356,7 @@ impl ValveSpec {
                 port("2", 10.0, -20.0, Working),
                 port("3", 20.0, 20.0, Ex),
             ],
-            Ways::W42 => vec![
+            Ways::W42 | Ways::W43 => vec![
                 port("1", 10.0, 20.0, Supply),
                 port("2", 20.0, -20.0, Working),
                 port("3", 20.0, 20.0, Ex),
@@ -382,11 +408,24 @@ impl ValveSpec {
             Ways::W32 => swap(vec![b(&[(0, 1)], &[2]), b(&[(1, 2)], &[0])]),
             Ways::W42 => vec![b(&[(0, 3), (1, 2)], &[]), b(&[(0, 1), (3, 2)], &[])],
             Ways::W52 => vec![b(&[(0, 3), (1, 2)], &[4]), b(&[(0, 1), (3, 4)], &[2])],
+            Ways::W43 => {
+                // Ports: 0 = 1 (P), 1 = 2 (B), 2 = 3 (T), 3 = 4 (A).
+                let centre = match self.centre {
+                    Centre::Closed => b(&[], &[0, 1, 2, 3]),
+                    Centre::Exhausted => b(&[(1, 2), (3, 2)], &[0]),
+                    Centre::Pressurised => b(&[(0, 1), (0, 3)], &[2]),
+                    Centre::Tandem => b(&[(0, 2)], &[1, 3]),
+                    Centre::Open => b(&[(0, 1), (0, 3), (0, 2)], &[]),
+                };
+                vec![b(&[(0, 3), (1, 2)], &[]), centre, b(&[(0, 1), (3, 2)], &[])]
+            }
             Ways::W53 => {
                 let centre = match self.centre {
                     Centre::Closed => b(&[], &[0, 1, 2, 3, 4]),
                     Centre::Exhausted => b(&[(1, 2), (3, 4)], &[0]),
                     Centre::Pressurised => b(&[(0, 1), (0, 3)], &[2, 4]),
+                    Centre::Tandem => b(&[(0, 2)], &[1, 3, 4]),
+                    Centre::Open => b(&[(0, 1), (0, 3), (1, 2), (3, 4)], &[]),
                 };
                 vec![
                     b(&[(0, 3), (1, 2)], &[4]),
@@ -426,6 +465,7 @@ impl ValveSpec {
             Ways::W42 => "4/2-way valve",
             Ways::W52 => "5/2-way valve",
             Ways::W53 => "5/3-way valve",
+            Ways::W43 => "4/3-way valve",
         }
     }
 
@@ -439,8 +479,11 @@ impl ValveSpec {
         if !(self.flow_l_min.is_finite() && (1.0..=50_000.0).contains(&self.flow_l_min)) {
             return bad("flow_l_min", "nominal flow must be 1..=50000 l/min");
         }
-        if !(self.pilot_bar.is_finite() && (0.2..=12.0).contains(&self.pilot_bar)) {
-            return bad("pilot_bar", "pilot switching pressure must be 0.2..=12 bar");
+        if !(self.pilot_bar.is_finite() && (0.2..=400.0).contains(&self.pilot_bar)) {
+            return bad(
+                "pilot_bar",
+                "pilot switching pressure must be 0.2..=400 bar",
+            );
         }
         for side in [&self.left, &self.right] {
             if side.len() > MAX_ACTUATORS_PER_SIDE {

@@ -51,6 +51,13 @@ const ATM: usize = 0;
 const NET_BASE_VOLUME: f64 = 0.5e-6;
 const TUBE_VOLUME: f64 = 1.5e-6;
 const MIN_PRESSURE: f64 = 1_000.0;
+/// Effective bulk modulus of oil in a circuit (oil with hoses and some air), Pa.
+pub const BETA_OIL: f64 = 7.0e8;
+/// Hydraulic line volumes: fittings plus each line, m³.
+const OIL_NET_BASE_VOLUME: f64 = 5.0e-6;
+const OIL_TUBE_VOLUME: f64 = 1.5e-5;
+/// Highest pressure the simulation lets oil reach without a relief valve, Pa abs.
+pub(crate) const OIL_MAX_PRESSURE: f64 = 1.0e8;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Node {
@@ -120,6 +127,8 @@ impl Edge {
 pub struct Simulation {
     pub(crate) nodes: Vec<Node>,
     pub(crate) edges: Vec<Edge>,
+    /// The circuit carries oil (hydraulics) instead of air.
+    oil: bool,
     parts: Vec<(ComponentId, Part)>,
     port_node: HashMap<PortRef, usize>,
     time: f64,
@@ -307,6 +316,7 @@ impl Simulation {
         let mut sim = Self {
             nodes: vec![Node::fixed(P_ATM)],
             edges: Vec::new(),
+            oil: doc.medium == fluidcraft_model::Medium::Hydraulic,
             parts: Vec::new(),
             port_node: HashMap::new(),
             time: 0.0,
@@ -319,7 +329,10 @@ impl Simulation {
             next_sample: 0.0,
         };
         let elec_nets = sim.build_nets(doc);
-        let mut labels = Labels::default();
+        let mut labels = Labels {
+            oil: sim.oil,
+            ..Labels::default()
+        };
         for c in &doc.components {
             let ports: Vec<usize> = (0..c.port_count())
                 .map(|i| {
@@ -444,8 +457,12 @@ impl Simulation {
             let node = *root_node.entry(root).or_insert_with(|| {
                 // Each line is counted at both ends.
                 let tubes = (lines / 2).max(1) as f64;
-                self.nodes
-                    .push(Node::volume(NET_BASE_VOLUME + TUBE_VOLUME * tubes));
+                let v = if self.oil {
+                    OIL_NET_BASE_VOLUME + OIL_TUBE_VOLUME * tubes
+                } else {
+                    NET_BASE_VOLUME + TUBE_VOLUME * tubes
+                };
+                self.nodes.push(Node::volume(v));
                 self.nodes.len() - 1
             });
             self.port_node.insert(*p, node);
@@ -463,8 +480,18 @@ impl Simulation {
 
     /// Mass flow escaping through open ports that are not exhausts, in standard litres per
     /// minute: a sign of a forgotten line.
+    /// Air: standard litres per minute. Oil: litres per minute.
     pub fn leak_l_per_min(&self) -> f64 {
-        self.leak / flow::RHO_ANR * 1000.0 * 60.0
+        if self.oil {
+            self.leak * 60_000.0
+        } else {
+            self.leak / flow::RHO_ANR * 1000.0 * 60.0
+        }
+    }
+
+    /// The circuit carries oil.
+    pub fn is_hydraulic(&self) -> bool {
+        self.oil
     }
 
     /// Gauge pressure (bar) at a port.
@@ -589,7 +616,7 @@ impl Simulation {
             let (Some(na), Some(nb)) = (self.nodes.get(e.a), self.nodes.get(e.b)) else {
                 continue;
             };
-            let q = flow::edge_flow(e, na, nb, dt);
+            let q = flow::edge_flow(e, na, nb, dt, self.oil);
             e.q = q;
             if q == 0.0 {
                 continue;
@@ -611,11 +638,16 @@ impl Simulation {
         self.leak = leak;
         for n in &mut self.nodes {
             if !n.fixed {
-                n.p = (n.p + dt * R_AIR * T_AIR * n.inflow / n.v).max(MIN_PRESSURE);
+                n.p = if self.oil {
+                    (n.p + dt * BETA_OIL * n.inflow / n.v).clamp(MIN_PRESSURE, OIL_MAX_PRESSURE)
+                } else {
+                    (n.p + dt * R_AIR * T_AIR * n.inflow / n.v).max(MIN_PRESSURE)
+                };
             }
         }
         for (_, part) in &mut self.parts {
             part.update_mechanics(dt, &mut self.nodes, &mut self.edges);
+            self.leak += part.spilled();
         }
         self.time += dt;
         if self.time >= self.next_sample {

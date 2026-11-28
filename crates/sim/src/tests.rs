@@ -16,6 +16,14 @@ impl Bench {
         }
     }
 
+    fn hydraulic() -> Self {
+        Self {
+            ed: Editor::new(fluidcraft_model::Document::new(
+                fluidcraft_model::Medium::Hydraulic,
+            )),
+        }
+    }
+
     fn add(&mut self, kind: ComponentKind) -> ComponentId {
         match self.ed.execute(Command::AddComponent {
             kind,
@@ -1521,4 +1529,195 @@ fn history_records_pressures_and_switching_states_and_exports_csv() {
     assert!(header.starts_with("time_s,"));
     assert!(header.contains("[bar]"));
     assert_eq!(csv.lines().count(), h.times.len() + 1);
+}
+
+fn tandem_valve() -> ValveSpec {
+    let mut v = ValveSpec::new(
+        Ways::W43,
+        vec![Actuator::Lever, Actuator::Spring],
+        vec![Actuator::Lever, Actuator::Spring],
+    );
+    v.centre = Centre::Tandem;
+    v.flow_l_min = 40.0;
+    v
+}
+
+/// Power unit (10 l/min, 60 bar) - 4/3 tandem lever valve - cylinder 40/22 x 200 mm.
+/// Returns the bench and (unit, valve, cylinder, gauge on P).
+fn hydraulic_bench(load_force: f64) -> (Bench, [ComponentId; 4]) {
+    let mut b = Bench::hydraulic();
+    let unit = b.add(ComponentKind::PowerUnit {
+        flow_l_min: 10.0,
+        max_bar: 60.0,
+    });
+    let v = b.valve(tandem_valve());
+    let mut kind = ComponentKind::cylinder(40.0, 22.0, 200.0, 20.0);
+    if let ComponentKind::DoubleActingCylinder { options, .. } = &mut kind {
+        options.force_n = load_force;
+    }
+    let c = b.add(kind);
+    let g = b.add(ComponentKind::PressureGauge);
+    b.connect(unit, 0, v, 0); // P
+    b.connect(v, 2, unit, 1); // T
+    b.connect(v, 3, c, 0); // A
+    b.connect(v, 1, c, 1); // B
+    b.connect(unit, 0, g, 0);
+    (b, [unit, v, c, g])
+}
+
+#[test]
+fn hydraulic_cylinder_speed_is_pump_flow_over_piston_area() {
+    let (b, [_, v, c, _]) = hydraulic_bench(0.0);
+    let mut sim = b.sim();
+    assert!(sim.is_hydraulic());
+    run(&mut sim, 0.3);
+    sim.set_pressed(v, true, true);
+    time_until(&mut sim, 5.0, |s| position(s, c) >= 0.25);
+    let t0 = sim.time();
+    let t = time_until(&mut sim, 5.0, |s| position(s, c) >= 0.75);
+    let speed = 0.1 / t;
+    let expected = 10.0 / 60_000.0 / (std::f64::consts::PI * 0.04 * 0.04 / 4.0);
+    assert!(
+        (speed - expected).abs() < 0.1 * expected,
+        "{speed:.4} m/s, expected {expected:.4} (from t = {t0:.2})"
+    );
+    assert!(sim.leak_l_per_min() < 0.1, "{}", sim.leak_l_per_min());
+}
+
+#[test]
+fn hydraulic_relief_holds_the_stall_pressure_and_tandem_centre_unloads() {
+    let (b, [_, v, c, g]) = hydraulic_bench(0.0);
+    let mut sim = b.sim();
+    sim.set_pressed(v, true, true);
+    time_until(&mut sim, 5.0, |s| position(s, c) >= 1.0);
+    run(&mut sim, 0.5);
+    let stall = gauge(&sim, g);
+    assert!(stall > 55.0 && stall < 75.0, "stall {stall} bar");
+    sim.set_pressed(v, true, false);
+    run(&mut sim, 0.5);
+    let idle = gauge(&sim, g);
+    assert!(idle < 8.0, "tandem centre: pump idles at {idle} bar");
+    assert_eq!(position(&sim, c), 1.0, "and the cylinder holds");
+}
+
+#[test]
+fn pressure_compensated_flow_control_keeps_the_speed_under_load() {
+    let speed = |load: f64| {
+        let (mut b, [unit, v, c, _]) = hydraulic_bench(load);
+        // Meter-in: the flow control sits between the valve's A and the cylinder.
+        b.ed.doc
+            .lines
+            .retain(|l| !(l.touches(c) && (l.a.port == 0 || l.b.port == 0) && (l.touches(v))));
+        let fc = b.add(ComponentKind::FlowControlValve {
+            flow_l_min: 4.0,
+            bypass: true,
+        });
+        b.connect(v, 3, fc, 0);
+        b.connect(fc, 1, c, 0);
+        let _ = unit;
+        let mut sim = b.sim();
+        sim.set_pressed(v, true, true);
+        time_until(&mut sim, 10.0, |s| position(s, c) >= 0.25);
+        let t = time_until(&mut sim, 10.0, |s| position(s, c) >= 0.75);
+        0.1 / t
+    };
+    let expected = 4.0 / 60_000.0 / (std::f64::consts::PI * 0.04 * 0.04 / 4.0);
+    let light = speed(0.0);
+    let heavy = speed(5_000.0);
+    assert!(
+        (light - expected).abs() < 0.15 * expected,
+        "{light} vs {expected}"
+    );
+    assert!(
+        (heavy - light).abs() < 0.15 * light,
+        "light {light} heavy {heavy}"
+    );
+}
+
+#[test]
+fn hydraulic_motor_turns_at_flow_over_displacement() {
+    let mut b = Bench::hydraulic();
+    let unit = b.add(ComponentKind::PowerUnit {
+        flow_l_min: 10.0,
+        max_bar: 100.0,
+    });
+    let m = b.add(ComponentKind::AirMotor {
+        displacement_cm3: 8.0,
+        load_nm: 2.0,
+    });
+    b.connect(unit, 0, m, 0);
+    b.connect(m, 1, unit, 1);
+    let mut sim = b.sim();
+    run(&mut sim, 1.0);
+    let PartView::Motor { rpm, .. } = sim.view(m) else {
+        panic!()
+    };
+    assert!(
+        rpm > 1000.0 && rpm < 1300.0,
+        "{rpm} rpm (10 l/min / 8 cm³ = 1250)"
+    );
+}
+
+#[test]
+fn accumulator_keeps_the_pressure_up_after_the_pump_stops() {
+    let hold = |with_accumulator: bool| {
+        let mut b = Bench::hydraulic();
+        let unit = b.add(ComponentKind::PowerUnit {
+            flow_l_min: 10.0,
+            max_bar: 60.0,
+        });
+        let check = b.add(ComponentKind::check_valve());
+        let g = b.add(ComponentKind::PressureGauge);
+        let leak = b.add(ComponentKind::Orifice {
+            diameter_mm: 0.3,
+            nozzle: false,
+        });
+        let tank = b.add(ComponentKind::Tank);
+        b.connect(unit, 0, check, 0);
+        b.connect(check, 1, g, 0);
+        b.connect(check, 1, leak, 0);
+        b.connect(leak, 1, tank, 0);
+        if with_accumulator {
+            let acc = b.add(ComponentKind::Accumulator {
+                volume_l: 0.7,
+                precharge_bar: 20.0,
+            });
+            b.connect(check, 1, acc, 0);
+        }
+        let mut sim = b.sim();
+        run(&mut sim, 6.0);
+        let charged = gauge(&sim, g);
+        sim.retune(
+            unit,
+            &ComponentKind::PowerUnit {
+                flow_l_min: 0.1,
+                max_bar: 60.0,
+            },
+        );
+        let t = time_until(&mut sim, 30.0, |s| gauge(s, g) < 10.0);
+        (charged, t)
+    };
+    let (charged_bare, bare) = hold(false);
+    let (charged_acc, with_acc) = hold(true);
+    assert!(
+        charged_bare > 50.0 && charged_acc > 40.0,
+        "{charged_bare} {charged_acc}"
+    );
+    assert!(bare < 0.5, "without: {bare} s");
+    assert!(
+        with_acc > 10.0 * bare.max(0.01),
+        "with accumulator: {with_acc} s"
+    );
+}
+
+#[test]
+fn a_pump_without_relief_stays_finite() {
+    let mut b = Bench::hydraulic();
+    let pump = b.add(ComponentKind::HydraulicPump { flow_l_min: 20.0 });
+    let g = b.add(ComponentKind::PressureGauge);
+    b.connect(pump, 0, g, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 2.0);
+    let p = gauge(&sim, g);
+    assert!(p.is_finite() && p > 100.0 && p <= 1000.0, "{p}");
 }

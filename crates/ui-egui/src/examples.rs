@@ -329,6 +329,91 @@ fn vacuum_gripper() -> Document {
     b.doc
 }
 
+fn hydraulic_tandem() -> ComponentKind {
+    let mut v = ValveSpec::new(
+        Ways::W43,
+        vec![
+            fluidcraft_model::Actuator::Lever,
+            fluidcraft_model::Actuator::Spring,
+        ],
+        vec![
+            fluidcraft_model::Actuator::Lever,
+            fluidcraft_model::Actuator::Spring,
+        ],
+    );
+    v.centre = fluidcraft_model::Centre::Tandem;
+    v.flow_l_min = 40.0;
+    ComponentKind::Valve(v)
+}
+
+/// Hydraulics: power unit, 4/3 tandem-centre lever valve, double-acting cylinder.
+fn hydraulic_cylinder() -> Document {
+    let mut b = Builder::new("Hydraulic cylinder with a 4/3 tandem-centre valve");
+    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    let cyl = b.add(
+        ComponentKind::cylinder(40.0, 22.0, 200.0, 20.0),
+        330.0,
+        60.0,
+    );
+    let valve = b.add(hydraulic_tandem(), 300.0, 200.0);
+    let unit = b.add(
+        ComponentKind::PowerUnit {
+            flow_l_min: 10.0,
+            max_bar: 60.0,
+        },
+        310.0,
+        330.0,
+    );
+    let gauge = b.add(ComponentKind::PressureGauge, 200.0, 250.0);
+    b.wire(unit, 0, valve, 0); // P
+    b.wire(valve, 2, unit, 1); // T
+    b.wire(valve, 3, cyl, 0); // A
+    b.wire(valve, 1, cyl, 1); // B
+    b.wire(unit, 0, gauge, 0);
+    b.doc
+}
+
+/// Hydraulics: a motor whose speed is held by a pressure-compensated flow control valve.
+fn hydraulic_motor() -> Document {
+    let mut b = Builder::new("Hydraulic motor with a pressure-compensated flow control");
+    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    let motor = b.add(
+        ComponentKind::AirMotor {
+            displacement_cm3: 8.0,
+            load_nm: 5.0,
+        },
+        330.0,
+        40.0,
+    );
+    let fc = b.add(
+        ComponentKind::FlowControlValve {
+            flow_l_min: 4.0,
+            bypass: true,
+        },
+        310.0,
+        130.0,
+    );
+    let valve = b.add(hydraulic_tandem(), 300.0, 250.0);
+    let unit = b.add(
+        ComponentKind::PowerUnit {
+            flow_l_min: 10.0,
+            max_bar: 80.0,
+        },
+        310.0,
+        380.0,
+    );
+    let meter = b.add(ComponentKind::FlowMeter, 390.0, 150.0);
+    let gauge = b.add(ComponentKind::PressureGauge, 200.0, 300.0);
+    b.wire(unit, 0, valve, 0);
+    b.wire(valve, 2, unit, 1);
+    b.wire(valve, 3, fc, 0); // A -> flow control
+    b.wire(fc, 1, motor, 0);
+    b.wire(motor, 1, meter, 1); // return through the meter
+    b.wire(meter, 0, valve, 1); // -> B
+    b.wire(unit, 0, gauge, 0);
+    b.doc
+}
+
 /// Every library component on one sheet, by category.
 fn overview() -> Document {
     let mut b = Builder::new("Component overview");
@@ -361,6 +446,8 @@ pub fn all() -> Vec<(&'static str, Document)> {
         ("Electro-pneumatic start / stop", electro_start_stop()),
         ("Time delay with a reservoir", reservoir_delay()),
         ("Vacuum gripper", vacuum_gripper()),
+        ("Hydraulic cylinder", hydraulic_cylinder()),
+        ("Hydraulic motor", hydraulic_motor()),
         ("Component overview", overview()),
     ]
 }

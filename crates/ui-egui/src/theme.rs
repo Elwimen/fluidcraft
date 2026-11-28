@@ -77,8 +77,9 @@ impl Theme {
         }
     }
 
-    /// Line colour for a gauge pressure in bar: idle at 0, full live colour from 6 bar.
-    pub fn pressure(&self, bar: f64) -> Color32 {
+    /// Line colour for a gauge pressure in bar: idle at 0, full live colour from `full` bar
+    /// (6 for air, 100 for oil).
+    pub fn pressure(&self, bar: f64, full: f64) -> Color32 {
         if bar < -0.05 {
             // Vacuum: towards the vacuum colour as it deepens to -0.9 bar.
             let t = (0.35 + 0.65 * (-bar / 0.9)).clamp(0.0, 1.0) as f32;
@@ -87,7 +88,7 @@ impl Theme {
         if bar < 0.05 {
             return self.line_idle;
         }
-        let t = (0.35 + 0.65 * (bar / 6.0)).clamp(0.0, 1.0) as f32;
+        let t = (0.35 + 0.65 * (bar / full.max(1.0))).clamp(0.0, 1.0) as f32;
         lerp(self.line_idle, self.line_live, t)
     }
 }

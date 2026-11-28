@@ -81,8 +81,28 @@ pub struct Document {
     pub components: Vec<Component>,
     #[serde(default)]
     pub lines: Vec<Line>,
+    /// Air or oil. Electrical control works with both.
+    #[serde(default)]
+    pub medium: Medium,
     #[serde(default)]
     next_id: u64,
+}
+
+/// What flows in the circuit's lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Medium {
+    #[default]
+    Pneumatic,
+    Hydraulic,
+}
+
+impl Medium {
+    pub fn label(self) -> &'static str {
+        match self {
+            Medium::Pneumatic => "Pneumatic",
+            Medium::Hydraulic => "Hydraulic",
+        }
+    }
 }
 
 impl Default for Document {
@@ -92,12 +112,21 @@ impl Default for Document {
             title: String::new(),
             components: Vec::new(),
             lines: Vec::new(),
+            medium: Medium::Pneumatic,
             next_id: 1,
         }
     }
 }
 
 impl Document {
+    /// An empty circuit for `medium`.
+    pub fn new(medium: Medium) -> Self {
+        Self {
+            medium,
+            ..Self::default()
+        }
+    }
+
     pub fn component(&self, id: ComponentId) -> Option<&Component> {
         self.components.iter().find(|c| c.id == id)
     }

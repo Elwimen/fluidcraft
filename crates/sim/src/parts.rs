@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use fluidcraft_model::{Actuator, ComponentKind, Exhaust, PortRole, ValveSpec};
 
 use crate::pneumatic::{
-    C_CUP_OPEN, C_EJECTOR_SUPPLY, C_LOGIC_OUT, C_MOTOR_LEAK, C_QUICK_IN, Counter, Cup, Ejector,
-    Motor, Muscle, Output, PilotedCheck, Proportional, QuickExhaust, Regulator, Relief, Signal,
-    Stepper, TwoHand,
+    Accumulator, C_CUP_OPEN, C_EJECTOR_SUPPLY, C_LOGIC_OUT, C_MOTOR_LEAK, C_QUICK_IN, Counter, Cup,
+    Ejector, FlowControl, Motor, Muscle, Output, PilotedCheck, Proportional, Pump, QuickExhaust,
+    Regulator, Relief, Signal, Stepper, Tuning, TwoHand,
 };
 use crate::{ATM, Edge, Node, P_ATM, PartView};
 use fluidcraft_model::valve::DEFAULT_FLOW_L_MIN;
@@ -43,6 +43,8 @@ pub(crate) struct Labels {
     pub coils: Marks,
     /// Relays: set by relay coils, read by relay contacts.
     pub relays: Marks,
+    /// The circuit carries oil.
+    pub oil: bool,
 }
 
 /// Labels → dense ids.
@@ -97,7 +99,11 @@ pub(crate) enum Part {
     PilotedCheck(PilotedCheck),
     Meter {
         edge: usize,
+        oil: bool,
     },
+    Pump(Pump),
+    Accumulator(Accumulator),
+    FlowControl(FlowControl),
     Motor(Motor),
     /// Multi-position cylinder: two cylinders whose strokes add up.
     Multi(Box<(Cylinder, Cylinder)>),
@@ -114,6 +120,8 @@ pub(crate) enum Part {
         b: usize,
     },
     TwoHand(TwoHand),
+    /// Hydraulic power unit: pump and its relief valve.
+    PowerUnit(Pump, Relief),
     Stepper(Stepper),
     Counter(Counter),
     Proportional(Proportional),
@@ -183,6 +191,7 @@ impl Side {
 
 pub(crate) struct Valve {
     three: bool,
+    oil: bool,
     /// Full conductance of an open passage, from the nominal flow.
     c: f64,
     /// Pilot switching pressure, gauge Pa.
@@ -244,6 +253,8 @@ pub(crate) struct Cylinder {
     /// Cushion length, m, and the cushion throttle's conductance.
     cushion: f64,
     cushion_c: f64,
+    /// Chambers hold oil: compressing them raises the pressure through the bulk modulus.
+    oil: bool,
 }
 
 fn push(edges: &mut Vec<Edge>, e: Edge) -> usize {
@@ -265,20 +276,34 @@ fn series(a: f64, b: f64) -> f64 {
 
 /// Dynamic viscosity of air at 20 °C, Pa·s.
 const MU_AIR: f64 = 1.81e-5;
+/// Dynamic viscosity of hydraulic oil (ISO VG 32 at about 40 °C), Pa·s.
+const MU_OIL: f64 = 0.027;
 /// Fittings of a reservoir: generous, the tank should not throttle anything.
 const C_RESERVOIR: f64 = 3.0e-8;
 
 /// A tube as a chain of laminar segments with the tube's volume split between the nodes.
 /// Flow per segment: `q = π d⁴ (p1² - p2²) / (256 μ ℓ R T)` (isothermal Hagen–Poiseuille),
 /// limited by the bore acting as an orifice.
-fn tube(a: usize, b: usize, length: f64, d: f64, nodes: &mut Vec<Node>, edges: &mut Vec<Edge>) {
+fn tube(
+    a: usize,
+    b: usize,
+    length: f64,
+    d: f64,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+    oil: bool,
+) {
     let length = length.max(0.01);
     let d = d.max(1e-4);
     let segments = (length / 0.5).ceil().clamp(2.0, 8.0) as usize;
     let seg_len = length / segments as f64;
     let area = std::f64::consts::PI * d * d / 4.0;
-    let k =
-        std::f64::consts::PI * d.powi(4) / (256.0 * MU_AIR * seg_len * crate::R_AIR * crate::T_AIR);
+    // Air: mass flow per Pa², isothermal gas; oil: volume flow per Pa (Hagen–Poiseuille).
+    let k = if oil {
+        std::f64::consts::PI * d.powi(4) / (128.0 * MU_OIL * seg_len)
+    } else {
+        std::f64::consts::PI * d.powi(4) / (256.0 * MU_AIR * seg_len * crate::R_AIR * crate::T_AIR)
+    };
     // Orifice of the bore: C ≈ 0.126 d² dm³/(s·bar) with d in mm.
     let c_bore = 0.126 * (d * 1000.0).powi(2) * 1.0e-8;
     let mut prev = a;
@@ -296,9 +321,14 @@ fn tube(a: usize, b: usize, length: f64, d: f64, nodes: &mut Vec<Node>, edges: &
     }
 }
 
-/// Valve conductance for a nominal flow; C_VALVE is a 200 l/min valve.
-fn valve_c(flow_l_min: f64) -> f64 {
-    C_VALVE * (flow_l_min / DEFAULT_FLOW_L_MIN).max(0.0)
+/// Valve conductance for a nominal flow. Air: standard l/min at 6 bar in and 1 bar drop
+/// (C_VALVE is a 200 l/min valve). Oil: l/min at 5 bar drop.
+fn valve_c(flow_l_min: f64, oil: bool) -> f64 {
+    if oil {
+        crate::flow::oil_conductance(flow_l_min.max(0.0) / 60_000.0, 5.0e5)
+    } else {
+        C_VALVE * (flow_l_min / DEFAULT_FLOW_L_MIN).max(0.0)
+    }
 }
 
 /// Supply conductance so that it delivers `flow_l_min` (ANR) when choked at its pressure.
@@ -314,6 +344,8 @@ const DELAY_VOLUME: f64 = 0.1e-3;
 const DELAY_SWITCH_BAR: f64 = 3.0;
 const C_METER: f64 = 3.0e-8;
 const C_SHUTOFF: f64 = 2.0e-8;
+/// Tank connections and accumulator ports: wide open.
+const C_TANK: f64 = 3.0e-8;
 
 /// Output of a logic block: fed from `supply`, vented when off.
 fn output(supply: usize, out: usize, edges: &mut Vec<Edge>) -> Output {
@@ -364,6 +396,27 @@ fn exhaust_factor(fitting: Exhaust) -> f64 {
 
 impl Part {
     pub fn build(
+        kind: &ComponentKind,
+        ports: &[usize],
+        nodes: &mut Vec<Node>,
+        edges: &mut Vec<Edge>,
+        labels: &mut Labels,
+    ) -> Self {
+        let mut part = Self::build_part(kind, ports, nodes, edges, labels);
+        if labels.oil {
+            match &mut part {
+                Part::Cylinder(c) => c.use_oil(),
+                Part::Multi(pair) => {
+                    pair.0.use_oil();
+                    pair.1.use_oil();
+                }
+                _ => {}
+            }
+        }
+        part
+    }
+
+    fn build_part(
         kind: &ComponentKind,
         ports: &[usize],
         nodes: &mut Vec<Node>,
@@ -463,6 +516,7 @@ impl Part {
                 push(edges, Edge::new(a, b, C_MOTOR_LEAK));
                 let disp = displacement_cm3 * 1.0e-6 / std::f64::consts::TAU;
                 Part::Motor(Motor {
+                    oil: labels.oil,
                     a,
                     b,
                     disp,
@@ -507,6 +561,7 @@ impl Part {
                     push(edges, relief)
                 });
                 Part::Regulator(Regulator {
+                    tuning: Tuning::for_medium(labels.oil),
                     out: p2,
                     feed,
                     relief,
@@ -519,12 +574,14 @@ impl Part {
                 if *opening {
                     // Sequence function: like a relief valve that discharges into port 2.
                     Part::Relief(Relief {
+                        tuning: Tuning::for_medium(labels.oil),
                         inlet: p1,
                         edge,
                         set: set_bar * 1.0e5,
                     })
                 } else {
                     Part::Regulator(Regulator {
+                        tuning: Tuning::for_medium(labels.oil),
                         out: p2,
                         feed: edge,
                         relief: None,
@@ -669,6 +726,7 @@ impl Part {
                 let mut e = Edge::new(inlet, ATM, 0.0);
                 e.vents = true;
                 Part::Relief(Relief {
+                    tuning: Tuning::for_medium(labels.oil),
                     inlet,
                     edge: push(edges, e),
                     set: set_bar * 1.0e5,
@@ -780,9 +838,10 @@ impl Part {
                 let plus = [vented(p1, p4), vented(p2, p3)];
                 let minus = [vented(p1, p2), vented(p4, p5)];
                 Part::Proportional(Proportional {
+                    oil: labels.oil,
                     plus,
                     minus,
-                    c: valve_c(*flow_l_min),
+                    c: valve_c(*flow_l_min, labels.oil),
                     command: command_pct / 100.0,
                     spool: 0.0,
                 })
@@ -793,6 +852,7 @@ impl Part {
                 let mut relief = Edge::new(p2, ATM, 0.0);
                 relief.vents = true;
                 Part::Regulator(Regulator {
+                    tuning: Tuning::for_medium(labels.oil),
                     out: p2,
                     feed,
                     relief: Some(push(edges, relief)),
@@ -801,7 +861,80 @@ impl Part {
             }
             ComponentKind::FlowMeter => Part::Meter {
                 edge: push(edges, Edge::new(port(ports, 0), port(ports, 1), C_METER)),
+                oil: labels.oil,
             },
+            ComponentKind::PowerUnit {
+                flow_l_min,
+                max_bar,
+            } => {
+                let (p, t) = (port(ports, 0), port(ports, 1));
+                // The return line drains into the unit's own tank.
+                let mut ret = Edge::new(t, ATM, C_TANK);
+                ret.vents = true;
+                push(edges, ret);
+                // Built-in relief valve from the pressure line to the tank.
+                let mut relief = Edge::new(p, ATM, 0.0);
+                relief.vents = true;
+                let relief = push(edges, relief);
+                Part::PowerUnit(
+                    Pump {
+                        out: p,
+                        q: flow_l_min / 60_000.0,
+                        spilled: 0.0,
+                    },
+                    Relief {
+                        tuning: Tuning::for_medium(true),
+                        inlet: p,
+                        edge: relief,
+                        set: max_bar * 1.0e5,
+                    },
+                )
+            }
+            ComponentKind::HydraulicPump { flow_l_min } => Part::Pump(Pump {
+                out: port(ports, 0),
+                q: flow_l_min / 60_000.0,
+                spilled: 0.0,
+            }),
+            ComponentKind::Tank => {
+                let mut e = Edge::new(port(ports, 0), ATM, C_TANK);
+                e.vents = true;
+                push(edges, e);
+                Part::Static
+            }
+            ComponentKind::Accumulator {
+                volume_l,
+                precharge_bar,
+            } => {
+                let p0 = P_ATM + precharge_bar * 1.0e5;
+                nodes.push(Node::fixed(p0));
+                let gas = nodes.len() - 1;
+                let pt = port(ports, 0);
+                push(edges, Edge::new(pt, gas, C_TANK));
+                Part::Accumulator(Accumulator {
+                    port: pt,
+                    gas,
+                    v0: volume_l / 1000.0,
+                    p0,
+                    stored: 0.0,
+                })
+            }
+            ComponentKind::FlowControlValve { flow_l_min, bypass } => {
+                let (a, b) = (port(ports, 0), port(ports, 1));
+                let edge = push(edges, Edge::new(a, b, 0.0));
+                if *bypass {
+                    let mut check = Edge::new(b, a, C_CHECK);
+                    check.check = Some(CHECK_CRACK);
+                    push(edges, check);
+                }
+                Part::FlowControl(FlowControl {
+                    a,
+                    b,
+                    edge,
+                    q: flow_l_min / 60_000.0,
+                    oil: labels.oil,
+                })
+            }
+
             ComponentKind::OneWayFlowControl { opening_pct } => {
                 let (p1, p2) = (port(ports, 0), port(ports, 1));
                 let edge = push(edges, Edge::new(p1, p2, throttle_c(*opening_pct)));
@@ -853,6 +986,7 @@ impl Part {
                     inner_diameter_mm / 1000.0,
                     nodes,
                     edges,
+                    labels.oil,
                 );
                 Part::Static
             }
@@ -937,7 +1071,7 @@ impl Part {
                 },
             ) => {
                 p.command = command_pct / 100.0;
-                p.c = valve_c(*flow_l_min);
+                p.c = valve_c(*flow_l_min, p.oil);
                 true
             }
             (Part::Regulator(r), ComponentKind::ProportionalRegulator { command_v }) => {
@@ -950,6 +1084,25 @@ impl Part {
             }
             (Part::TwoHand(t), ComponentKind::TwoHandBlock { window_s }) => {
                 t.window = *window_s;
+                true
+            }
+            (
+                Part::PowerUnit(pump, relief),
+                ComponentKind::PowerUnit {
+                    flow_l_min,
+                    max_bar,
+                },
+            ) => {
+                pump.q = flow_l_min / 60_000.0;
+                relief.set = max_bar * 1.0e5;
+                true
+            }
+            (Part::Pump(pump), ComponentKind::HydraulicPump { flow_l_min }) => {
+                pump.q = flow_l_min / 60_000.0;
+                true
+            }
+            (Part::FlowControl(f), ComponentKind::FlowControlValve { flow_l_min, .. }) => {
+                f.q = flow_l_min / 60_000.0;
                 true
             }
             (Part::Ejector(e), ComponentKind::VacuumGenerator { max_vacuum_bar }) => {
@@ -1019,6 +1172,14 @@ impl Part {
         }
     }
 
+    /// Oil a pump could not deliver anywhere this step (its outlet is open), m³/s.
+    pub fn spilled(&self) -> f64 {
+        match self {
+            Part::Pump(p) | Part::PowerUnit(p, _) => p.spilled,
+            _ => 0.0,
+        }
+    }
+
     /// Which sides have manual actuators: (left, right).
     pub fn manual_sides(&self) -> (bool, bool) {
         match self {
@@ -1054,9 +1215,21 @@ impl Part {
             | Part::Relief(_)
             | Part::QuickExhaust(_)
             | Part::PilotedCheck(_) => PartView::None,
-            Part::Meter { edge } => PartView::Flow {
-                l_min: edges.get(*edge).map_or(0.0, |e| e.q) / crate::flow::RHO_ANR * 60_000.0,
+            Part::Meter { edge, oil } => {
+                let q = edges.get(*edge).map_or(0.0, |e| e.q);
+                PartView::Flow {
+                    l_min: if *oil {
+                        q * 60_000.0
+                    } else {
+                        q / crate::flow::RHO_ANR * 60_000.0
+                    },
+                }
+            }
+            Part::Pump(p) | Part::PowerUnit(p, _) => PartView::Flow {
+                l_min: p.q * 60_000.0,
             },
+            Part::Accumulator(a) => PartView::Gauge { bar: gauge(a.gas) },
+            Part::FlowControl(_) => PartView::None,
             Part::Motor(m) => PartView::Motor {
                 rpm: m.rpm(),
                 angle: m.angle,
@@ -1135,6 +1308,9 @@ impl Part {
             Part::Stepper(st) => st.update(nodes, edges),
             Part::Counter(c) => c.update(nodes, edges),
             Part::Proportional(p) => p.update(dt, edges),
+            Part::PowerUnit(_, relief) => relief.update(nodes, edges),
+            Part::FlowControl(f) => f.update(nodes, edges),
+            Part::Pump(_) | Part::Accumulator(_) => {}
             Part::ShutOff { edge, open, .. } => {
                 if let Some(e) = edges.get_mut(*edge) {
                     e.c = if *open { C_SHUTOFF } else { 0.0 };
@@ -1162,6 +1338,8 @@ impl Part {
             }
             Part::Muscle(m) => m.update(dt, nodes),
             Part::Ejector(e) => e.update(nodes, edges),
+            Part::Pump(p) | Part::PowerUnit(p, _) => p.update(dt, nodes),
+            Part::Accumulator(a) => a.update(dt, nodes),
             _ => {}
         }
     }
@@ -1202,7 +1380,8 @@ impl Valve {
         }
         Self {
             three: spec.ways.positions() == 3,
-            c: valve_c(spec.flow_l_min),
+            c: valve_c(spec.flow_l_min, labels.oil),
+            oil: labels.oil,
             pilot_pa: spec.pilot_bar * 1.0e5,
             detent: spec.detent,
             spool: 0.0,
@@ -1227,7 +1406,7 @@ impl Valve {
     }
 
     fn retune(&mut self, spec: &ValveSpec) {
-        self.c = valve_c(spec.flow_l_min);
+        self.c = valve_c(spec.flow_l_min, self.oil);
         self.pilot_pa = spec.pilot_bar * 1.0e5;
         for p in &mut self.passages {
             if let Some(i) = p.open_exhaust {
@@ -1490,11 +1669,30 @@ impl Cylinder {
             marks: s.marks,
             cushion: s.cushion.clamp(0.0, stroke / 2.0),
             cushion_c: cushion_c(s.cushion_pct),
+            oil: false,
         }
     }
 
     fn pressure(nodes: &[Node], n: usize) -> f64 {
         nodes.get(n).map_or(P_ATM, |n| n.p)
+    }
+
+    /// Switch to oil: chambers become stiff and the seals of a hydraulic cylinder rub with
+    /// about 1 % of the force at 100 bar.
+    fn use_oil(&mut self) {
+        self.oil = true;
+        let area = self.area_a.max(self.area_b);
+        self.coulomb = (0.01 * area * 1.0e7).max(10.0);
+        self.viscous = 2_000.0 * area / 1.26e-3;
+    }
+
+    /// New pressure of a chamber whose volume goes from `old` to `new`.
+    fn compress(&self, p: f64, old: f64, new: f64) -> f64 {
+        if self.oil {
+            (p + crate::BETA_OIL * (old - new) / new).max(1_000.0)
+        } else {
+            p * old / new
+        }
     }
 
     /// End cushioning: over the last `cushion` of the stroke the air leaving the closing
@@ -1556,15 +1754,20 @@ impl Cylinder {
         // Isothermal compression of the chambers by the piston movement.
         let va_old = self.dead_a + self.area_a * self.x;
         let va_new = self.dead_a + self.area_a * x;
-        if let Some(n) = self.chamber_a.and_then(|a| nodes.get_mut(a)) {
-            n.p *= va_old / va_new;
-            n.v = va_new;
+        if let Some(a) = self.chamber_a {
+            let p = Self::pressure(nodes, a);
+            let p = self.compress(p, va_old, va_new);
+            if let Some(n) = nodes.get_mut(a) {
+                n.p = p;
+                n.v = va_new;
+            }
         }
         if let Some(b) = self.chamber_b {
             let vb_old = self.dead_b + self.area_b * (self.stroke - self.x);
             let vb_new = self.dead_b + self.area_b * (self.stroke - x);
+            let p = self.compress(Self::pressure(nodes, b), vb_old, vb_new);
             if let Some(n) = nodes.get_mut(b) {
-                n.p *= vb_old / vb_new;
+                n.p = p;
                 n.v = vb_new;
             }
         }

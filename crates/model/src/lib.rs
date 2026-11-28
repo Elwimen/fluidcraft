@@ -21,7 +21,7 @@ pub use command::{Clip, Command, Editor};
 pub use component::{
     ComponentKind, Conditioning, CylinderOptions, Domain, LibraryEntry, Mark, PortDef, PortRole,
 };
-pub use document::{Component, ComponentId, Document, Line, LineId, PortRef};
+pub use document::{Component, ComponentId, Document, Line, LineId, Medium, PortRef};
 pub use electric::ContactOperation;
 pub use geom::Point;
 pub use valve::{Actuator, Centre, Exhaust, ValveSpec, Ways};

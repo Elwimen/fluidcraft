@@ -22,6 +22,8 @@ pub struct Pen<'a> {
     /// Fills for energized coils and lit lamps.
     pub energized: Color32,
     pub lamp_on: Color32,
+    /// Hydraulic drawing conventions: filled energy triangles, tanks at return ports.
+    pub hydraulic: bool,
 }
 
 type P = (f32, f32);
@@ -186,6 +188,11 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
         }
         ComponentKind::OneWayFlowControl { .. } => b(-12.0, -30.0, 22.0, 30.0),
         ComponentKind::PilotedCheckValve { .. } => b(-30.0, -30.0, 12.0, 30.0),
+        ComponentKind::PowerUnit { .. } => b(-34.0, -30.0, 22.0, 26.0),
+        ComponentKind::HydraulicPump { .. } => b(-12.0, -20.0, 12.0, 22.0),
+        ComponentKind::Tank => b(-13.0, -20.0, 13.0, 8.0),
+        ComponentKind::Accumulator { .. } => b(-10.0, -16.0, 10.0, 30.0),
+        ComponentKind::FlowControlValve { .. } => b(-12.0, -30.0, 24.0, 30.0),
         ComponentKind::Conditioner { .. } => b(-12.0, -30.0, 16.0, 30.0),
         ComponentKind::Manifold { outlets } => {
             let half = (f32::from((*outlets).clamp(2, 8)) - 1.0) * 10.0 + 10.0;
@@ -342,7 +349,8 @@ pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]
                 PartView::Gauge { bar } => bar,
                 _ => 0.0,
             };
-            let a = (-135.0 + 270.0 * (bar / 10.0).clamp(0.0, 1.0) as f32).to_radians();
+            let full = if pen.hydraulic { 100.0 } else { 10.0 };
+            let a = (-135.0 + 270.0 * (bar / full).clamp(0.0, 1.0) as f32).to_radians();
             pen.line((0.0, 0.0), (7.5 * a.sin(), -7.5 * a.cos()));
             pen.dot((0.0, 0.0), 1.5);
             if matches!(view, PartView::Gauge { .. }) {
@@ -704,6 +712,13 @@ fn draw_more(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool
                 pen.thin_line((0.0, 0.0), (x, -8.0));
             }
         }
+        _ => draw_blocks(pen, kind, view, open_ports),
+    }
+}
+
+/// Hydraulic supply parts, logic blocks and proportional valves.
+fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]) {
+    match kind {
         ComponentKind::TwoHandBlock { .. } => {
             logic_box(pen, (-30.0, -12.0), (30.0, 12.0), "& t", active(view));
             pen.line((-40.0, 0.0), (-30.0, 0.0));
@@ -756,6 +771,118 @@ fn draw_more(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool
                     &format!("{command_v:.1} V"),
                     7.0,
                     egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::PowerUnit {
+            flow_l_min,
+            max_bar,
+        } => {
+            // Pump with motor, relief valve and tank in one dashed housing.
+            pen.circle((-10.0, 4.0), 8.0);
+            pen.triangle((-10.0, -4.0), (-14.0, 2.0), (-6.0, 2.0), true);
+            pen.line((-10.0, -4.0), (-10.0, -30.0));
+            pen.line((-18.0, 4.0), (-24.0, 4.0));
+            pen.circle((-28.0, 4.0), 4.0);
+            pen.text(
+                (-28.0, 4.0),
+                "M",
+                5.5,
+                egui::Align2::CENTER_CENTER,
+                pen.color,
+            );
+            pen.line((-10.0, 12.0), (-10.0, 18.0));
+            // Relief from P to the tank.
+            pen.line((-10.0, -18.0), (4.0, -18.0));
+            pen.rect((4.0, -22.0), (12.0, -14.0));
+            pen.line((12.0, -18.0), (16.0, -18.0));
+            pen.line((10.0, -30.0), (10.0, 14.0));
+            tank_mark(pen, 10.0, 12.0);
+            pen.polyline(&[(-15.0, 18.0), (-15.0, 22.0), (-5.0, 22.0), (-5.0, 18.0)]);
+            pen.dashed_rect((-34.0, -26.0), (20.0, 24.0));
+            if pen.captions {
+                pen.text(
+                    (22.0, -10.0),
+                    &format!("{flow_l_min} l/min"),
+                    7.0,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+                pen.text(
+                    (22.0, 0.0),
+                    &format!("{max_bar} bar"),
+                    7.0,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::HydraulicPump { flow_l_min } => {
+            pen.circle((0.0, 0.0), 10.0);
+            pen.triangle((0.0, -10.0), (-5.0, -3.0), (5.0, -3.0), true);
+            pen.line((0.0, -10.0), (0.0, -20.0));
+            pen.line((0.0, 10.0), (0.0, 16.0));
+            pen.polyline(&[(-6.0, 14.0), (-6.0, 20.0), (6.0, 20.0), (6.0, 14.0)]);
+            if pen.captions {
+                pen.text(
+                    (13.0, 0.0),
+                    &format!("{flow_l_min} l/min"),
+                    7.0,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::Tank => {
+            pen.polyline(&[(-12.0, -6.0), (-12.0, 6.0), (12.0, 6.0), (12.0, -6.0)]);
+            pen.line((0.0, -20.0), (0.0, 2.0));
+        }
+        ComponentKind::Accumulator {
+            volume_l,
+            precharge_bar,
+        } => {
+            pen.arc((0.0, -6.0), 8.0, 180.0, 360.0);
+            pen.arc((0.0, 6.0), 8.0, 0.0, 180.0);
+            pen.line((-8.0, -6.0), (-8.0, 6.0));
+            pen.line((8.0, -6.0), (8.0, 6.0));
+            pen.line((-8.0, 0.0), (8.0, 0.0));
+            pen.line((0.0, 14.0), (0.0, 30.0));
+            if pen.captions {
+                pen.text(
+                    (11.0, -4.0),
+                    &format!("{volume_l} l"),
+                    7.0,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+                pen.text(
+                    (11.0, 5.0),
+                    &format!("{precharge_bar} bar"),
+                    7.0,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::FlowControlValve { flow_l_min, bypass } => {
+            pen.line((0.0, 30.0), (0.0, 12.0));
+            pen.line((0.0, -12.0), (0.0, -30.0));
+            pen.rect((-10.0, -12.0), (10.0, 12.0));
+            throttle_at(pen, 0.0, 0.0);
+            // Compensation: a small arrow along the flow.
+            pen.flow((-6.0, 9.0), (-6.0, 3.0));
+            if *bypass {
+                pen.polyline(&[(0.0, 20.0), (16.0, 20.0), (16.0, -20.0), (0.0, -20.0)]);
+                pen.polyline(&[(10.0, 3.0), (16.0, -5.0), (22.0, 3.0)]);
+                pen.circle((16.0, 3.0), 4.0);
+            }
+            if pen.captions {
+                pen.text(
+                    (-12.0, -16.0),
+                    &format!("{flow_l_min} l/min"),
+                    7.0,
+                    egui::Align2::RIGHT_CENTER,
                     pen.color,
                 );
             }
@@ -992,7 +1119,7 @@ fn actuator(pen: &Pen, a: &Actuator, inner: f32, dir: f32, port_x: f32) {
         Actuator::Pilot => {
             let outer = x(8.0);
             pen.rect((inner.min(outer), -4.0), (inner.max(outer), 4.0));
-            pen.triangle((x(1.5), 0.0), (x(6.0), -2.6), (x(6.0), 2.6), false);
+            pen.triangle((x(1.5), 0.0), (x(6.0), -2.6), (x(6.0), 2.6), pen.hydraulic);
             pen.dashed((outer, 0.0), (port_x, 0.0));
         }
         Actuator::Spring => pen.spring(inner, x(SLOT), 4.0),
@@ -1078,9 +1205,21 @@ fn valve(pen: &Pen, spec: &ValveSpec, s: f32, open_ports: &[bool]) {
     }
 }
 
+/// Return to tank at an open port: a short pipe into an open-topped tank.
+fn tank_mark(pen: &Pen, x: f32, y: f32) {
+    pen.line((x, y), (x, y + 6.0));
+    pen.polyline(&[
+        (x - 5.0, y + 3.0),
+        (x - 5.0, y + 8.0),
+        (x + 5.0, y + 8.0),
+        (x + 5.0, y + 3.0),
+    ]);
+}
+
 /// What an open exhaust port is fitted with, drawn below the port.
 fn exhaust(pen: &Pen, x: f32, y: f32, fitting: Exhaust) {
     match fitting {
+        Exhaust::Plain if pen.hydraulic => tank_mark(pen, x, y),
         Exhaust::Plain => pen.triangle((x - 4.0, y), (x + 4.0, y), (x, y + 6.0), false),
         Exhaust::Silencer => {
             pen.line((x, y), (x, y + 2.0));
@@ -1430,7 +1569,13 @@ fn logic(pen: &Pen, or: bool, view: PartView) {
 }
 
 /// Draw a library preview of `kind` centred in `rect`.
-pub fn preview(painter: &Painter, rect: egui::Rect, kind: &ComponentKind, color: Color32) {
+pub fn preview(
+    painter: &Painter,
+    rect: egui::Rect,
+    kind: &ComponentKind,
+    color: Color32,
+    hydraulic: bool,
+) {
     let (min, max) = bounds(kind);
     let w = (max.x - min.x).max(1.0);
     let h = (max.y - min.y).max(1.0);
@@ -1446,6 +1591,7 @@ pub fn preview(painter: &Painter, rect: egui::Rect, kind: &ComponentKind, color:
         zoom,
         color,
         captions: false,
+        hydraulic,
         energized: Color32::TRANSPARENT,
         lamp_on: Color32::TRANSPARENT,
     };

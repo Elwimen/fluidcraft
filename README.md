@@ -77,6 +77,16 @@ circuit is kept in the browser's local storage between visits.
   counts and switching states of contacts, coils and lamps, each on its own scale. Pick
   the rows in *Show rows*, export everything as CSV, and it keeps the last run after Stop.
 
+## Hydraulics
+
+File ▸ *New hydraulic circuit* switches the library to hydraulics: power unit (pump with
+relief and tank), pump, tank, accumulator, 4/3-way valves with closed, tandem, float and
+open centres, pressure relief / reducing / sequence valves, check and piloted check
+valves, throttles, pressure-compensated flow control, cylinders and a hydraulic motor.
+Valve ports read P, T, A, B. Oil is nearly incompressible (effective bulk modulus
+700 MPa) and flows through orifices by `Q = Cd·A·√(2Δp/ρ)`; a cylinder moves at pump
+flow ÷ piston area. Examples: *Hydraulic cylinder*, *Hydraulic motor*.
+
 ## How the simulation works
 
 Each group of connected ports is a volume of air; cylinder chambers are volumes that change

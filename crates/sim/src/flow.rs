@@ -36,10 +36,47 @@ pub fn mass_flow(c: f64, b: f64, p_up: f64, p_down: f64) -> f64 {
     c * RHO_ANR * p_up * (T_ANR / T_AIR).sqrt() * f
 }
 
-/// Signed mass flow a → b for one step, limited so it cannot overshoot equal pressure.
-pub(crate) fn edge_flow(e: &Edge, na: &Node, nb: &Node, dt: f64) -> f64 {
+/// Oil: volume flow per unit conductance and square-root pascal. Calibrated so a valve of
+/// `c` = 0.8e-8 (our 200 l/min air valve) passes about 34 l/min of oil at 5 bar drop:
+/// `Q = Cd A √(2 Δp / ρ)` with `A = 3000 m² · c`, `Cd = 0.7`, `ρ = 870 kg/m³`.
+pub const K_OIL: f64 = 100.7;
+/// Below this pressure drop oil flow through an orifice is treated as laminar (linear), Pa.
+const OIL_LAMINAR: f64 = 2.0e4;
+
+/// Volume flow of oil (m³/s) through conductance `c` for a pressure drop `dp` (signed).
+pub fn oil_flow(c: f64, dp: f64) -> f64 {
+    if !(c > 0.0 && dp.is_finite()) {
+        return 0.0;
+    }
+    let a = dp.abs();
+    let f = if a >= OIL_LAMINAR {
+        a.sqrt()
+    } else {
+        a / OIL_LAMINAR.sqrt()
+    };
+    K_OIL * c * f * dp.signum()
+}
+
+/// The conductance that passes `q` m³/s of oil at pressure drop `dp` (inverse of
+/// [`oil_flow`]).
+pub fn oil_conductance(q: f64, dp: f64) -> f64 {
+    let a = dp.abs().max(1.0);
+    let f = if a >= OIL_LAMINAR {
+        a.sqrt()
+    } else {
+        a / OIL_LAMINAR.sqrt()
+    };
+    (q / (K_OIL * f)).max(0.0)
+}
+
+/// Signed flow a → b for one step (kg/s for air, m³/s for oil), limited so it cannot
+/// overshoot equal pressure.
+pub(crate) fn edge_flow(e: &Edge, na: &Node, nb: &Node, dt: f64, oil: bool) -> f64 {
     if e.c <= 0.0 {
         return 0.0;
+    }
+    if oil {
+        return oil_edge_flow(e, na, nb, dt);
     }
     let (q, dp) = match (e.laminar, e.check) {
         (Some(k), _) => {
@@ -75,6 +112,31 @@ pub(crate) fn edge_flow(e: &Edge, na: &Node, nb: &Node, dt: f64) -> f64 {
     q.clamp(-limit, limit)
 }
 
+fn oil_edge_flow(e: &Edge, na: &Node, nb: &Node, dt: f64) -> f64 {
+    let (q, dp) = match (e.laminar, e.check) {
+        (Some(k), _) => {
+            let dp = na.p - nb.p;
+            let cap = oil_flow(e.c, dp).abs();
+            ((k * dp).clamp(-cap, cap), dp)
+        }
+        (None, Some(crack)) => {
+            let dp = (na.p - crack - nb.p).max(0.0);
+            (oil_flow(e.c, dp), dp)
+        }
+        (None, None) => {
+            let dp = na.p - nb.p;
+            (oil_flow(e.c, dp), dp)
+        }
+    };
+    let inv = |n: &Node| if n.fixed { 0.0 } else { 1.0 / n.v };
+    let k = crate::BETA_OIL * (inv(na) + inv(nb));
+    if k <= 0.0 || dt <= 0.0 {
+        return q;
+    }
+    let limit = STEP_CAP * dp.abs() / k / dt;
+    q.clamp(-limit, limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +154,23 @@ mod tests {
         let near = mass_flow(c, 0.3, 5.0e5, 4.99e5);
         let further = mass_flow(c, 0.3, 5.0e5, 4.9e5);
         assert!(near > 0.0 && near < further);
+    }
+
+    #[test]
+    fn oil_flow_follows_the_orifice_law_and_inverts() {
+        let c = 0.8e-8;
+        let q5 = oil_flow(c, 5.0e5) * 60_000.0;
+        assert!((q5 - 34.0).abs() < 2.0, "{q5} l/min at 5 bar");
+        let q20 = oil_flow(c, 20.0e5) * 60_000.0;
+        assert!(
+            (q20 / q5 - 2.0).abs() < 0.01,
+            "flow goes with the root of the drop"
+        );
+        assert!(oil_flow(c, -5.0e5) < 0.0);
+        assert_eq!(oil_flow(c, 0.0), 0.0);
+        let back = oil_conductance(oil_flow(c, 3.0e5), 3.0e5);
+        assert!((back - c).abs() < 1e-12);
+        assert!(oil_flow(f64::NAN, 1.0).is_finite() && oil_flow(c, f64::NAN) == 0.0);
     }
 
     #[test]

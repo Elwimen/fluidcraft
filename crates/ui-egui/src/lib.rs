@@ -391,9 +391,9 @@ impl FluidApp {
         self.selection = Selection::None;
     }
 
-    pub(crate) fn new_circuit(&mut self) {
-        self.load(Document::default(), None);
-        self.status = "New circuit.".into();
+    pub(crate) fn new_circuit(&mut self, medium: fluidcraft_model::Medium) {
+        self.load(Document::new(medium), None);
+        self.status = format!("New {} circuit.", medium.label().to_lowercase());
     }
 
     /// Draw the whole application for one frame.
@@ -444,8 +444,12 @@ impl FluidApp {
         let mut action = None;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if ui.button("New").clicked() {
-                    self.new_circuit();
+                if ui.button("New pneumatic circuit").clicked() {
+                    self.new_circuit(fluidcraft_model::Medium::Pneumatic);
+                    ui.close();
+                }
+                if ui.button("New hydraulic circuit").clicked() {
+                    self.new_circuit(fluidcraft_model::Medium::Hydraulic);
                     ui.close();
                 }
                 if ui.button("Open…  Ctrl+O").clicked() {
@@ -691,7 +695,11 @@ impl FluidApp {
                     if leak > 0.5 {
                         ui.colored_label(
                             theme.warn,
-                            format!("Air escaping from open ports: {leak:.0} l/min"),
+                            if s.sim.is_hydraulic() {
+                                format!("Oil escaping from open ports: {leak:.1} l/min")
+                            } else {
+                                format!("Air escaping from open ports: {leak:.0} l/min")
+                            },
                         );
                     }
                 }
@@ -864,6 +872,28 @@ mod tests {
             t += 0.1;
         }
         assert!(t > 0.6 && t < 20.0, "extends after {t:.1} s");
+    }
+
+    #[test]
+    fn hydraulic_example_extends_at_pump_speed() {
+        let doc = example("Hydraulic cylinder");
+        assert_eq!(doc.medium, fluidcraft_model::Medium::Hydraulic);
+        let valve = doc
+            .components
+            .iter()
+            .find(|c| matches!(c.kind, ComponentKind::Valve(_)))
+            .unwrap()
+            .id;
+        let mut sim = Simulation::new(&doc);
+        run(&mut sim, 0.3);
+        sim.set_pressed(valve, true, true);
+        let mut t = 0.0;
+        while cylinder_position(&sim, &doc) < 1.0 && t < 5.0 {
+            run(&mut sim, 0.05);
+            t += 0.05;
+        }
+        // 200 mm at 10 l/min into a 40 mm bore: about 1.5 s.
+        assert!(t > 1.2 && t < 2.0, "{t:.2} s");
     }
 
     #[test]

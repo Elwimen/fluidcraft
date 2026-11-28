@@ -13,7 +13,12 @@ use crate::{FluidApp, Selection, Theme, symbols};
 
 impl FluidApp {
     pub(crate) fn library(&mut self, ui: &mut Ui, theme: &Theme) {
-        ui.heading("Library");
+        let hydraulic = self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic;
+        ui.heading(if hydraulic {
+            "Library · hydraulic"
+        } else {
+            "Library · pneumatic"
+        });
         ui.label(
             egui::RichText::new("Click or drag onto the sheet. Shift keeps placing.")
                 .small()
@@ -23,7 +28,7 @@ impl FluidApp {
         let editing = self.sim.is_none();
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut category = "";
-            for entry in ComponentKind::library() {
+            for entry in ComponentKind::library_for(self.editor.doc.medium) {
                 if entry.category != category {
                     category = entry.category;
                     ui.add_space(6.0);
@@ -47,7 +52,7 @@ impl FluidApp {
                 } else {
                     theme.symbol_dim
                 };
-                symbols::preview(&painter, icon, &entry.kind, color);
+                symbols::preview(&painter, icon, &entry.kind, color, hydraulic);
                 painter.text(
                     icon.right_center() + vec2(6.0, 0.0),
                     egui::Align2::LEFT_CENTER,
@@ -666,6 +671,20 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
         ComponentKind::VacuumGenerator { max_vacuum_bar } => {
             number(ui, "Rated vacuum", max_vacuum_bar, 0.05..=0.99, " bar")
         }
+        ComponentKind::PowerUnit {
+            flow_l_min,
+            max_bar,
+        } => {
+            let mut c = number(ui, "Delivery", flow_l_min, 0.1..=5000.0, " l/min");
+            c |= number(ui, "Relief setting", max_bar, 1.0..=700.0, " bar");
+            c
+        }
+        ComponentKind::HydraulicPump { flow_l_min } => {
+            number(ui, "Delivery", flow_l_min, 0.1..=5000.0, " l/min")
+        }
+        ComponentKind::FlowControlValve { flow_l_min, .. } => {
+            number(ui, "Flow", flow_l_min, 0.01..=5000.0, " l/min")
+        }
         ComponentKind::ProportionalValve {
             command_pct,
             flow_l_min,
@@ -770,6 +789,8 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
         | ComponentKind::PressureGauge
         | ComponentKind::Junction
         | ComponentKind::QuickExhaustValve
+        | ComponentKind::Tank
+        | ComponentKind::Accumulator { .. }
         | ComponentKind::Conditioner { .. }
         | ComponentKind::Manifold { .. }
         | ComponentKind::StepperModule { .. }
@@ -1021,6 +1042,53 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
                 } else {
                     "Closes once port 2 reaches the set pressure (does not vent)."
                 },
+            );
+            c
+        }
+        ComponentKind::PowerUnit {
+            flow_l_min,
+            max_bar,
+        } => {
+            let mut c = number(ui, "Delivery", flow_l_min, 0.1..=5000.0, " l/min");
+            c |= number(ui, "Relief setting", max_bar, 1.0..=700.0, " bar");
+            hint(
+                ui,
+                "Pump, motor, relief valve and tank in one: pressure line P, return T.",
+            );
+            c
+        }
+        ComponentKind::HydraulicPump { flow_l_min } => {
+            let c = number(ui, "Delivery", flow_l_min, 0.1..=5000.0, " l/min");
+            hint(
+                ui,
+                "Fixed displacement, draws from the tank. Add a relief valve!",
+            );
+            c
+        }
+        ComponentKind::Tank => {
+            hint(ui, "Return to tank at atmospheric pressure.");
+            false
+        }
+        ComponentKind::Accumulator {
+            volume_l,
+            precharge_bar,
+        } => {
+            let mut c = number(ui, "Volume", volume_l, 0.01..=1000.0, " l");
+            c |= number(ui, "Gas precharge", precharge_bar, 1.0..=400.0, " bar");
+            hint(
+                ui,
+                "Stores oil above the precharge pressure (isothermal gas).",
+            );
+            c
+        }
+        ComponentKind::FlowControlValve { flow_l_min, bypass } => {
+            let mut c = number(ui, "Flow", flow_l_min, 0.01..=5000.0, " l/min");
+            c |= ui
+                .checkbox(bypass, "Check valve bypass (free 2 → 1)")
+                .changed();
+            hint(
+                ui,
+                "Pressure compensated: holds the flow 1 → 2 whatever the load.",
             );
             c
         }

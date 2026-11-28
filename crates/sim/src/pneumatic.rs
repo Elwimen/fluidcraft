@@ -38,21 +38,48 @@ pub(crate) struct Regulator {
     /// Vent of a relieving regulator.
     pub relief: Option<usize>,
     pub set: f64,
+    pub tuning: Tuning,
+}
+
+/// How hard pressure valves act: full opening `c` over a proportional `band` (Pa). Oil is
+/// stiff, so its valves get a wider band and less opening to stay stable.
+#[derive(Clone, Copy)]
+pub(crate) struct Tuning {
+    pub c: f64,
+    pub band: f64,
+}
+
+impl Tuning {
+    pub fn for_medium(oil: bool) -> Self {
+        if oil {
+            Tuning {
+                c: 2.0e-9,
+                band: 8.0e5,
+            }
+        } else {
+            Tuning {
+                c: C_RELIEF,
+                band: BAND,
+            }
+        }
+    }
 }
 
 impl Regulator {
     pub fn update(&self, nodes: &[Node], edges: &mut [Edge]) {
+        let t = self.tuning;
         let error = self.set - gauge(nodes, self.out);
-        set_c(
-            edges,
-            self.feed,
-            C_REGULATOR * (error / BAND).clamp(0.0, 1.0),
-        );
+        let feed = if t.band > BAND {
+            t.c * 4.0
+        } else {
+            C_REGULATOR
+        };
+        set_c(edges, self.feed, feed * (error / t.band).clamp(0.0, 1.0));
         if let Some(relief) = self.relief {
             set_c(
                 edges,
                 relief,
-                C_RELIEF * ((-error - RELIEF_OFFSET) / BAND).clamp(0.0, 1.0),
+                t.c * ((-error - RELIEF_OFFSET) / t.band).clamp(0.0, 1.0),
             );
         }
     }
@@ -63,12 +90,14 @@ pub(crate) struct Relief {
     pub inlet: usize,
     pub edge: usize,
     pub set: f64,
+    pub tuning: Tuning,
 }
 
 impl Relief {
     pub fn update(&self, nodes: &[Node], edges: &mut [Edge]) {
         let over = gauge(nodes, self.inlet) - self.set;
-        set_c(edges, self.edge, C_RELIEF * (over / BAND).clamp(0.0, 1.0));
+        let t = self.tuning;
+        set_c(edges, self.edge, t.c * (over / t.band).clamp(0.0, 1.0));
     }
 }
 
@@ -130,6 +159,7 @@ impl PilotedCheck {
 
 /// Air motor: a displacement machine between ports A and B with a load torque.
 pub(crate) struct Motor {
+    pub oil: bool,
     pub a: usize,
     pub b: usize,
     /// Displacement per radian, m³.
@@ -150,9 +180,10 @@ impl Motor {
         let pa = nodes.get(self.a).map_or(P_ATM, |n| n.p);
         let pb = nodes.get(self.b).map_or(P_ATM, |n| n.p);
         let torque = (pa - pb) * self.disp;
-        // Breakaway friction: a few percent of the torque at 6 bar, plus the load.
-        let resist = self.load + 0.03 * 6.0e5 * self.disp;
-        let viscous = 0.02 * 6.0e5 * self.disp / 100.0;
+        // Breakaway friction: a few percent of the torque at working pressure, plus the load.
+        let working = if self.oil { 1.0e7 } else { 6.0e5 };
+        let resist = self.load + 0.03 * working * self.disp;
+        let viscous = 0.02 * working * self.disp / 100.0;
         let net = if self.omega.abs() < 1e-3 {
             if torque.abs() <= resist {
                 0.0
@@ -175,6 +206,17 @@ impl Motor {
         } else {
             (self.b, self.a)
         };
+        if self.oil {
+            let dv = self.disp * omega.abs() * dt;
+            for (n, sign) in [(from, -1.0), (to, 1.0)] {
+                if let Some(node) = nodes.get_mut(n)
+                    && !node.fixed
+                {
+                    node.p = (node.p + sign * crate::BETA_OIL * dv / node.v).max(1_000.0);
+                }
+            }
+            return;
+        }
         let p_in = nodes.get(from).map_or(P_ATM, |n| n.p);
         let mut dm = p_in / (R_AIR * T_AIR) * self.disp * omega.abs() * dt;
         if let Some(n) = nodes.get(from)
@@ -436,6 +478,7 @@ impl Counter {
 
 /// Proportional 5/3 valve: the spool follows the command; flow areas open in proportion.
 pub(crate) struct Proportional {
+    pub oil: bool,
     /// 1 → 4, 2 → 3 (positive spool) and 1 → 2, 4 → 5 (negative spool).
     pub plus: [usize; 2],
     pub minus: [usize; 2],
@@ -464,5 +507,80 @@ impl Proportional {
         for e in self.minus {
             set_c(edges, e, self.c * open(-self.spool));
         }
+    }
+}
+
+/// Hydraulic pump: a fixed flow pushed into its outlet node.
+pub(crate) struct Pump {
+    pub out: usize,
+    /// m³/s.
+    pub q: f64,
+    /// Oil the pump could not put anywhere (outlet open to the tank), m³/s.
+    pub spilled: f64,
+}
+
+impl Pump {
+    pub fn update(&mut self, dt: f64, nodes: &mut [Node]) {
+        self.spilled = 0.0;
+        match nodes.get_mut(self.out) {
+            Some(n) if !n.fixed => {
+                n.p = (n.p + crate::BETA_OIL * self.q * dt / n.v).min(crate::OIL_MAX_PRESSURE);
+            }
+            _ => self.spilled = self.q,
+        }
+    }
+}
+
+/// Gas-charged accumulator. Its gas side is a fixed-pressure node whose pressure follows
+/// the oil stored: `p = p0 V0 / (V0 - V_oil)` (isothermal gas), and no oil is stored
+/// below the precharge.
+pub(crate) struct Accumulator {
+    pub port: usize,
+    pub gas: usize,
+    pub v0: f64,
+    pub p0: f64,
+    pub stored: f64,
+}
+
+impl Accumulator {
+    pub fn update(&mut self, dt: f64, nodes: &mut [Node]) {
+        let inflow = nodes.get(self.gas).map_or(0.0, |n| n.inflow);
+        self.stored = (self.stored + inflow * dt).clamp(0.0, 0.9 * self.v0);
+        let port_p = nodes.get(self.port).map_or(P_ATM, |n| n.p);
+        let p = if self.stored > 0.0 {
+            self.p0 * self.v0 / (self.v0 - self.stored)
+        } else {
+            // Empty: the gas holds the precharge and the oil side follows the line.
+            port_p.min(self.p0)
+        };
+        if let Some(n) = nodes.get_mut(self.gas) {
+            n.p = p;
+        }
+    }
+}
+
+/// Pressure-compensated flow control: opens its edge just enough to pass the set flow
+/// 1 → 2 whatever the pressure drop.
+pub(crate) struct FlowControl {
+    pub a: usize,
+    pub b: usize,
+    pub edge: usize,
+    /// m³/s.
+    pub q: f64,
+    pub oil: bool,
+}
+
+const C_FLOW_CONTROL_MAX: f64 = 2.0e-8;
+
+impl FlowControl {
+    pub fn update(&self, nodes: &[Node], edges: &mut [Edge]) {
+        let dp = gauge(nodes, self.a) - gauge(nodes, self.b);
+        let c = if self.oil {
+            crate::flow::oil_conductance(self.q, dp)
+        } else {
+            // Air: a throttle sized for the set flow at 1 bar drop.
+            self.q / 1.0e5
+        };
+        set_c(edges, self.edge, c.min(C_FLOW_CONTROL_MAX));
     }
 }

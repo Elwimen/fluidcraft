@@ -276,6 +276,30 @@ pub enum ComponentKind {
     ProportionalRegulator {
         command_v: f64,
     },
+    /// Hydraulic power unit: motor-driven pump with its own relief valve and tank.
+    /// Pressure line P, return line T.
+    PowerUnit {
+        flow_l_min: f64,
+        max_bar: f64,
+    },
+    /// Fixed-displacement hydraulic pump drawing from the tank.
+    HydraulicPump {
+        flow_l_min: f64,
+    },
+    /// Hydraulic tank (reservoir at atmospheric pressure).
+    Tank,
+    /// Gas-charged accumulator: stores oil above its precharge pressure.
+    Accumulator {
+        volume_l: f64,
+        precharge_bar: f64,
+    },
+    /// Pressure-compensated flow control valve: holds the flow 1 → 2 at `flow_l_min`
+    /// whatever the pressure drop; with `bypass`, flow 2 → 1 passes freely.
+    FlowControlValve {
+        flow_l_min: f64,
+        #[serde(default)]
+        bypass: bool,
+    },
     /// Silencer screwed into a port.
     Silencer,
     /// Blanking plug: closes a port.
@@ -496,7 +520,225 @@ impl ComponentKind {
         }
     }
 
-    /// The default library, grouped by category, in palette order.
+    /// The library for a circuit's medium.
+    pub fn library_for(medium: crate::Medium) -> Vec<LibraryEntry> {
+        match medium {
+            crate::Medium::Pneumatic => Self::library(),
+            crate::Medium::Hydraulic => Self::hydraulic_library(),
+        }
+    }
+
+    /// Hydraulic components, with hydraulic sizes and pressures.
+    pub fn hydraulic_library() -> Vec<LibraryEntry> {
+        use crate::valve::{Actuator, Centre};
+        let e = |category, name, kind| LibraryEntry {
+            category,
+            name,
+            kind,
+        };
+        let four_three = |centre: Centre, left: Actuator, right: Actuator| {
+            let mut v = ValveSpec::new(
+                Ways::W43,
+                vec![left, Actuator::Spring],
+                vec![right, Actuator::Spring],
+            );
+            v.centre = centre;
+            v.flow_l_min = 40.0;
+            ComponentKind::Valve(v)
+        };
+        let hyd = |mut v: ValveSpec| {
+            v.flow_l_min = 40.0;
+            ComponentKind::Valve(v)
+        };
+        let cylinder = Self::cylinder(40.0, 22.0, 200.0, 20.0);
+        let mut single = Self::single_acting(100.0);
+        if let ComponentKind::SingleActingCylinder {
+            bore_mm,
+            rod_mm,
+            load_kg,
+            spring_n,
+            ..
+        } = &mut single
+        {
+            *bore_mm = 40.0;
+            *rod_mm = 22.0;
+            *load_kg = 20.0;
+            *spring_n = 200.0;
+        }
+        let mut v = vec![
+            e(
+                "Supply",
+                "Hydraulic power unit",
+                ComponentKind::PowerUnit {
+                    flow_l_min: 10.0,
+                    max_bar: 60.0,
+                },
+            ),
+            e(
+                "Supply",
+                "Hydraulic pump",
+                ComponentKind::HydraulicPump { flow_l_min: 10.0 },
+            ),
+            e("Supply", "Tank", ComponentKind::Tank),
+            e(
+                "Supply",
+                "Accumulator",
+                ComponentKind::Accumulator {
+                    volume_l: 0.7,
+                    precharge_bar: 20.0,
+                },
+            ),
+            e(
+                "Supply",
+                "Filter",
+                ComponentKind::Conditioner {
+                    element: Conditioning::Filter,
+                },
+            ),
+            e(
+                "Supply",
+                "Cooler",
+                ComponentKind::Conditioner {
+                    element: Conditioning::Cooler,
+                },
+            ),
+            e(
+                "Directional valves",
+                "4/3-way, lever, tandem centre",
+                four_three(Centre::Tandem, Actuator::Lever, Actuator::Lever),
+            ),
+            e(
+                "Directional valves",
+                "4/3-way, lever, closed centre",
+                four_three(Centre::Closed, Actuator::Lever, Actuator::Lever),
+            ),
+            e(
+                "Directional valves",
+                "4/3-way, lever, float centre",
+                four_three(Centre::Exhausted, Actuator::Lever, Actuator::Lever),
+            ),
+            e(
+                "Directional valves",
+                "4/3-way, solenoids, tandem centre",
+                four_three(
+                    Centre::Tandem,
+                    Actuator::Solenoid { label: "Y1".into() },
+                    Actuator::Solenoid { label: "Y2".into() },
+                ),
+            ),
+            e(
+                "Directional valves",
+                "4/2-way, lever with detent",
+                hyd(ValveSpec::lever_detent(Ways::W42)),
+            ),
+            e(
+                "Directional valves",
+                "4/2-way, solenoid",
+                hyd(ValveSpec::solenoid(Ways::W42, "Y1")),
+            ),
+            e(
+                "Directional valves",
+                "3/2-way, pushbutton",
+                hyd(ValveSpec::push_button(Ways::W32)),
+            ),
+            e(
+                "Directional valves",
+                "2/2-way, pushbutton",
+                hyd(ValveSpec::push_button(Ways::W22)),
+            ),
+            e(
+                "Pressure valves",
+                "Pressure relief valve",
+                ComponentKind::PressureReliefValve { set_bar: 50.0 },
+            ),
+            e(
+                "Pressure valves",
+                "Pressure reducing valve",
+                ComponentKind::PressureRegulator {
+                    set_bar: 30.0,
+                    service_unit: false,
+                    relieving: false,
+                },
+            ),
+            e(
+                "Pressure valves",
+                "Sequence valve",
+                ComponentKind::PressureControlValve {
+                    set_bar: 30.0,
+                    opening: true,
+                },
+            ),
+            e(
+                "Pressure valves",
+                "Pressure switch",
+                ComponentKind::PressureSwitch {
+                    normally_closed: false,
+                    threshold_bar: 40.0,
+                },
+            ),
+            e("Flow and logic", "Check valve", Self::check_valve()),
+            e(
+                "Flow and logic",
+                "Piloted check valve",
+                ComponentKind::PilotedCheckValve {
+                    crack_bar: default_crack(),
+                    pilot_bar: 10.0,
+                    pilot_closes: false,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Throttle",
+                ComponentKind::Throttle { opening_pct: 30.0 },
+            ),
+            e(
+                "Flow and logic",
+                "One-way flow control",
+                ComponentKind::OneWayFlowControl { opening_pct: 30.0 },
+            ),
+            e(
+                "Flow and logic",
+                "Flow control valve",
+                ComponentKind::FlowControlValve {
+                    flow_l_min: 4.0,
+                    bypass: true,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Shut-off valve",
+                ComponentKind::ShutOffValve { open: true },
+            ),
+            e("Actuators", "Double-acting cylinder", cylinder),
+            e("Actuators", "Single-acting cylinder", single),
+            e(
+                "Actuators",
+                "Hydraulic motor",
+                ComponentKind::AirMotor {
+                    displacement_cm3: 8.0,
+                    load_nm: 5.0,
+                },
+            ),
+            e("Measuring", "Pressure gauge", ComponentKind::PressureGauge),
+            e("Measuring", "Flow meter", ComponentKind::FlowMeter),
+            e("Lines", "Junction", ComponentKind::Junction),
+            e("Lines", "Manifold", ComponentKind::Manifold { outlets: 4 }),
+        ];
+        // Electrical control is the same for both media.
+        v.extend(Self::library().into_iter().filter(|e| {
+            e.category == "Electrical" && !matches!(e.kind, ComponentKind::PressureSwitch { .. })
+        }));
+        let rank = |c: &str| {
+            LIBRARY_CATEGORIES
+                .iter()
+                .position(|x| *x == c)
+                .unwrap_or(LIBRARY_CATEGORIES.len())
+        };
+        v.sort_by_key(|e| rank(e.category));
+        v
+    }
+
+    /// The pneumatic library, grouped by category, in palette order.
     pub fn library() -> Vec<LibraryEntry> {
         let e = |category, name, kind| LibraryEntry {
             category,
@@ -1002,6 +1244,11 @@ impl ComponentKind {
                 }
             }
             ComponentKind::MultiPositionCylinder { .. } => "Multi-position cylinder",
+            ComponentKind::PowerUnit { .. } => "Hydraulic power unit",
+            ComponentKind::HydraulicPump { .. } => "Hydraulic pump",
+            ComponentKind::Tank => "Tank",
+            ComponentKind::Accumulator { .. } => "Accumulator",
+            ComponentKind::FlowControlValve { .. } => "Flow control valve",
             ComponentKind::Conditioner { element } => element.label(),
             ComponentKind::Manifold { .. } => "Manifold",
             ComponentKind::TwoHandBlock { .. } => "Two-hand control block",
@@ -1043,7 +1290,7 @@ impl ComponentKind {
             ComponentKind::Plug => "Blanking plug",
             ComponentKind::FlowMeter => "Flow meter",
             ComponentKind::SemiRotaryActuator { .. } => "Semi-rotary actuator",
-            ComponentKind::AirMotor { .. } => "Air motor",
+            ComponentKind::AirMotor { .. } => "Motor",
             ComponentKind::ShuttleValve => "Shuttle valve",
             ComponentKind::TwoPressureValve => "Two-pressure valve",
             ComponentKind::PressureGauge => "Pressure gauge",
@@ -1102,7 +1349,11 @@ impl ComponentKind {
             ComponentKind::Silencer
             | ComponentKind::Plug
             | ComponentKind::Conditioner { .. }
-            | ComponentKind::Manifold { .. } => "",
+            | ComponentKind::Manifold { .. }
+            | ComponentKind::Tank => "",
+            ComponentKind::PowerUnit { .. } | ComponentKind::HydraulicPump { .. } => "P",
+            ComponentKind::Accumulator { .. } => "Z",
+            ComponentKind::FlowControlValve { .. } => "V",
             ComponentKind::FlowMeter => "F",
             ComponentKind::SingleActingCylinder { .. }
             | ComponentKind::DoubleActingCylinder { .. } => "A",
@@ -1219,6 +1470,17 @@ impl ComponentKind {
             ComponentKind::Conditioner { .. } => {
                 vec![port("1", 0.0, 30.0, Supply), port("2", 0.0, -30.0, Working)]
             }
+            ComponentKind::PowerUnit { .. } => vec![
+                port("P", -10.0, -30.0, Supply),
+                port("T", 10.0, -30.0, Exhaust),
+            ],
+            ComponentKind::HydraulicPump { .. } => vec![port("P", 0.0, -20.0, Supply)],
+            ComponentKind::Tank => vec![port("T", 0.0, -20.0, Working)],
+            ComponentKind::Accumulator { .. } => vec![port("1", 0.0, 30.0, Working)],
+            ComponentKind::FlowControlValve { .. } => vec![
+                port("1", 0.0, 30.0, Working),
+                port("2", 0.0, -30.0, Working),
+            ],
             ComponentKind::Manifold { outlets } => {
                 const NAMES: [&str; 8] = ["2", "3", "4", "5", "6", "7", "8", "9"];
                 let n = (*outlets).clamp(2, 8) as usize;
@@ -1330,11 +1592,11 @@ impl ComponentKind {
                 ..
             } => {
                 range("crack_bar", *crack_bar, 0.0, 10.0)?;
-                range("pilot_bar", *pilot_bar, 0.2, 12.0)
+                range("pilot_bar", *pilot_bar, 0.2, 400.0)
             }
             ComponentKind::PressureRegulator { set_bar, .. }
             | ComponentKind::PressureReliefValve { set_bar } => {
-                range("set_bar", *set_bar, 0.0, 16.0)
+                range("set_bar", *set_bar, 0.0, 700.0)
             }
             ComponentKind::TimeDelayValve { opening_pct, .. } => {
                 range("opening_pct", *opening_pct, 0.0, 100.0)
@@ -1383,9 +1645,31 @@ impl ComponentKind {
                 range("opening_21_pct", *opening_21_pct, 0.0, 100.0)
             }
             ComponentKind::PressureControlValve { set_bar, .. } => {
-                range("set_bar", *set_bar, 0.0, 16.0)
+                range("set_bar", *set_bar, 0.0, 700.0)
             }
-            ComponentKind::ShutOffValve { .. } | ComponentKind::Conditioner { .. } => Ok(()),
+            ComponentKind::ShutOffValve { .. }
+            | ComponentKind::Conditioner { .. }
+            | ComponentKind::Tank => Ok(()),
+            ComponentKind::PowerUnit {
+                flow_l_min,
+                max_bar,
+            } => {
+                range("flow_l_min", *flow_l_min, 0.1, 5000.0)?;
+                range("max_bar", *max_bar, 1.0, 700.0)
+            }
+            ComponentKind::HydraulicPump { flow_l_min } => {
+                range("flow_l_min", *flow_l_min, 0.1, 5000.0)
+            }
+            ComponentKind::Accumulator {
+                volume_l,
+                precharge_bar,
+            } => {
+                range("volume_l", *volume_l, 0.01, 1000.0)?;
+                range("precharge_bar", *precharge_bar, 1.0, 400.0)
+            }
+            ComponentKind::FlowControlValve { flow_l_min, .. } => {
+                range("flow_l_min", *flow_l_min, 0.01, 5000.0)
+            }
             ComponentKind::Manifold { outlets } => range("outlets", f64::from(*outlets), 2.0, 8.0),
             ComponentKind::TwoHandBlock { window_s } => range("window_s", *window_s, 0.05, 10.0),
             ComponentKind::StepperModule { .. } => Ok(()),
@@ -1461,7 +1745,7 @@ impl ComponentKind {
             }
             ComponentKind::Contact { operation, .. } => operation.validate(),
             ComponentKind::PressureSwitch { threshold_bar, .. } => {
-                range("threshold_bar", *threshold_bar, 0.05, 16.0)
+                range("threshold_bar", *threshold_bar, 0.05, 700.0)
             }
             ComponentKind::RelayCoil {
                 on_delay_s,
@@ -1543,6 +1827,24 @@ mod tests {
                 seen.push(e.category);
             }
         }
+    }
+
+    #[test]
+    fn hydraulic_library_is_valid_and_grouped() {
+        let lib = ComponentKind::hydraulic_library();
+        let mut seen: Vec<&str> = Vec::new();
+        for e in &lib {
+            assert_eq!(e.kind.validate(), Ok(()), "{}", e.name);
+            if seen.last() != Some(&e.category) {
+                assert!(!seen.contains(&e.category), "{} twice", e.category);
+                seen.push(e.category);
+            }
+        }
+        assert!(
+            lib.iter()
+                .any(|e| matches!(e.kind, ComponentKind::PowerUnit { .. }))
+        );
+        assert!(lib.iter().any(|e| e.category == "Electrical"));
     }
 
     #[test]
