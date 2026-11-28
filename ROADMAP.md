@@ -43,8 +43,24 @@
 - [ ] Proximity sensors, counters, electrical diagram numbering (current paths, contact
       tables under coils)
 
-## M3: hydraulics
-Shared solver core with oil (compressibility, pump, pressure relief, motors, accumulators).
+## M3: hydraulics (in progress)
+Shared solver core with oil: one medium per circuit, nearly incompressible oil (bulk
+modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
+- [ ] Power unit, pump, tank, accumulator, pressure-compensated flow control
+- [ ] 4/3-way valves with closed, tandem, float and open centres
+- [ ] Hydraulic symbols (filled triangles, tanks at return ports), P/T/A/B port names
+- [ ] Hydraulic library and examples; gauges and colours scaled for 100+ bar
+
+## Later (noted 2026-11-28)
+- Electrical extras: rung (current path) numbering, contact tables under coils, proximity
+  sensors (inductive, capacitive, optical, magnetic reed), counters and timers as ladder
+  elements.
+- Analog control: setpoint sources, analog pressure / flow / position sensors, wiring to
+  proportional valves; then closed-loop examples.
+- Remaining pneumatic groups: quickstepper, 3-fold shuttle and dual-pressure groups,
+  standalone drains, rodless drive with mounted valve, two-piston cylinder.
+- Compare timings and behaviour against a reference simulator under Wine (behaviour only).
+- Adiabatic option for air (stiffer cushions, temperature effects).
 
 ## M4: agents
 CLI and MCP server driving the same `Command` set; headless simulation runs.
