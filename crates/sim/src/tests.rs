@@ -1340,3 +1340,185 @@ fn non_relieving_regulator_and_pressure_control_valves() {
     assert!(downstream(3.0) < 0.05);
     assert!(downstream(6.0) > 1.0);
 }
+
+#[test]
+fn two_hand_block_needs_both_hands_at_once() {
+    let fired = |delay: f64| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let left = b.valve(ValveSpec::push_button(Ways::W32));
+        let right = b.valve(ValveSpec::push_button(Ways::W32));
+        let block = b.add(ComponentKind::TwoHandBlock { window_s: 0.5 });
+        let g = b.add(ComponentKind::PressureGauge);
+        b.connect(s, 0, left, 0);
+        b.connect(s, 0, right, 0);
+        b.connect(s, 0, block, 0);
+        b.connect(left, 1, block, 1);
+        b.connect(right, 1, block, 2);
+        b.connect(block, 3, g, 0);
+        let mut sim = b.sim();
+        sim.set_pressed(left, true, true);
+        run(&mut sim, delay);
+        sim.set_pressed(right, true, true);
+        run(&mut sim, 0.5);
+        let on = gauge(&sim, g) > 3.0;
+        sim.set_pressed(left, true, false);
+        run(&mut sim, 0.5);
+        (on, gauge(&sim, g) > 3.0)
+    };
+    assert_eq!(
+        fired(0.1),
+        (true, false),
+        "together: on, and off when one hand lets go"
+    );
+    assert!(!fired(1.5).0, "one hand after the other is refused");
+}
+
+/// A three-step ring of stepper modules: step 1 extends, step 2 retracts, step 3 waits
+/// for the rod to be back and starts the next cycle. Each step is set by the previous
+/// step's output plus its condition, and reset by the next step's output.
+#[test]
+fn stepper_modules_run_a_cylinder_back_and_forth() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let steps = [
+        b.add(ComponentKind::StepperModule { start: false }),
+        b.add(ComponentKind::StepperModule { start: false }),
+        b.add(ComponentKind::StepperModule { start: true }),
+    ];
+    let back1 = b.valve(ValveSpec::roller(Ways::W32, "A1-"));
+    let front = b.valve(ValveSpec::roller(Ways::W32, "A1+"));
+    let back2 = b.valve(ValveSpec::roller(Ways::W32, "A1-"));
+    let memory = b.valve(ValveSpec::double_pilot(Ways::W52));
+    let c = b.add(with_marks(
+        ComponentKind::double_acting(100.0),
+        &[("A1-", 0.0), ("A1+", 100.0)],
+    ));
+    // Stepper ports: P 0, Yn 1, Zn 2, X 3, A 4.
+    for (i, st) in steps.iter().enumerate() {
+        let prev = steps[(i + 2) % 3];
+        let next = steps[(i + 1) % 3];
+        b.connect(s, 0, *st, 0);
+        b.connect(prev, 4, *st, 1);
+        b.connect(next, 4, *st, 2);
+    }
+    for (roller, st) in [(back1, steps[0]), (front, steps[1]), (back2, steps[2])] {
+        b.connect(s, 0, roller, 0);
+        b.connect(roller, 1, st, 3);
+    }
+    b.connect(steps[0], 4, memory, 5); // step 1: extend
+    b.connect(steps[1], 4, memory, 6); // step 2: retract
+    b.connect(s, 0, memory, 0);
+    b.connect(memory, 3, c, 0);
+    b.connect(memory, 1, c, 1);
+    let mut sim = b.sim();
+    let (mut strokes, mut out) = (0, false);
+    for _ in 0..800 {
+        sim.advance(0.005);
+        let p = position(&sim, c);
+        if !out && p >= 1.0 {
+            out = true;
+            strokes += 1;
+        } else if out && p <= 0.0 {
+            out = false;
+        }
+    }
+    assert!(strokes >= 3, "{strokes} strokes in 4 s");
+}
+
+#[test]
+fn counter_switches_at_its_preset_and_resets() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let pulse = b.valve(ValveSpec::push_button(Ways::W32));
+    let reset = b.valve(ValveSpec::push_button(Ways::W32));
+    let counter = b.add(ComponentKind::PneumaticCounter { preset: 3 });
+    let g = b.add(ComponentKind::PressureGauge);
+    b.connect(s, 0, pulse, 0);
+    b.connect(s, 0, reset, 0);
+    b.connect(s, 0, counter, 0);
+    b.connect(pulse, 1, counter, 1);
+    b.connect(reset, 1, counter, 2);
+    b.connect(counter, 3, g, 0);
+    let mut sim = b.sim();
+    for i in 1..=3 {
+        sim.set_pressed(pulse, true, true);
+        run(&mut sim, 0.2);
+        sim.set_pressed(pulse, true, false);
+        run(&mut sim, 0.2);
+        assert_eq!(
+            sim.view(counter),
+            PartView::Count {
+                count: i,
+                preset: 3
+            }
+        );
+        assert_eq!(gauge(&sim, g) > 3.0, i >= 3, "after pulse {i}");
+    }
+    sim.set_pressed(reset, true, true);
+    run(&mut sim, 0.3);
+    assert_eq!(
+        sim.view(counter),
+        PartView::Count {
+            count: 0,
+            preset: 3
+        }
+    );
+    assert!(gauge(&sim, g) < 0.5);
+}
+
+#[test]
+fn proportional_valve_speed_follows_its_command() {
+    let extend = |pct: f64| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let v = b.add(ComponentKind::ProportionalValve {
+            command_pct: pct,
+            flow_l_min: 200.0,
+        });
+        let c = b.add(ComponentKind::cylinder(32.0, 12.0, 200.0, 1.0));
+        b.connect(s, 0, v, 0);
+        b.connect(v, 3, c, 0);
+        b.connect(v, 1, c, 1);
+        let mut sim = b.sim();
+        time_until(&mut sim, 20.0, |s| position(s, c) >= 1.0)
+    };
+    let full = extend(100.0);
+    let quarter = extend(25.0);
+    assert!(full.is_finite() && quarter > 2.0 * full, "{full} {quarter}");
+    assert!(extend(0.0).is_infinite(), "closed in the middle");
+}
+
+#[test]
+fn history_records_pressures_and_switching_states_and_exports_csv() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let g = b.add(ComponentKind::PressureGauge);
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let button = b.add(ComponentKind::Contact {
+        normally_closed: false,
+        operation: fluidcraft_model::ContactOperation::PushButton,
+    });
+    let lamp = b.add(ComponentKind::Lamp);
+    b.connect(s, 0, g, 0);
+    b.connect(plus, 0, button, 0);
+    b.connect(button, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.1);
+    sim.set_pressed(button, true, true);
+    run(&mut sim, 0.1);
+    let h = sim.history();
+    let kinds: Vec<TraceKind> = h.traces.iter().map(|t| t.kind).collect();
+    assert!(kinds.contains(&TraceKind::Pressure));
+    assert!(kinds.contains(&TraceKind::Binary));
+    let lamp_trace = h.traces.iter().find(|t| t.id == lamp).unwrap();
+    assert_eq!(lamp_trace.values.first().copied(), Some(0.0));
+    assert_eq!(lamp_trace.values.last().copied(), Some(1.0));
+    let csv = h.to_csv(|t| format!("c{}", t.id.0));
+    let header = csv.lines().next().unwrap();
+    assert!(header.starts_with("time_s,"));
+    assert!(header.contains("[bar]"));
+    assert_eq!(csv.lines().count(), h.times.len() + 1);
+}

@@ -21,6 +21,10 @@ struct App {
     title: String,
 }
 
+fn file_name_of(p: &Path) -> String {
+    file_name(p)
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -55,6 +59,23 @@ impl App {
                     .pick_file()
                 {
                     self.open_path(p);
+                }
+            }
+            FileAction::Export { file_name, text } => {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV table", &["csv"])
+                    .set_file_name(&file_name)
+                    .save_file()
+                else {
+                    return;
+                };
+                match std::fs::write(&path, text) {
+                    Ok(()) => self
+                        .fluid
+                        .set_status(format!("Exported {}.", file_name_of(&path))),
+                    Err(e) => self
+                        .fluid
+                        .set_status(format!("Cannot export {}: {e}", path.display())),
                 }
             }
             FileAction::Save { json, ask_path } => {

@@ -147,6 +147,51 @@ pub enum TraceKind {
     Cylinder,
     /// Spool position: 0 ..= 1, or -1 ..= 1 for a 3-position valve.
     Valve { three_position: bool },
+    /// Gauge pressure, bar.
+    Pressure,
+    /// Vacuum, bar below atmosphere.
+    Vacuum,
+    /// Switching state: 0 off, 1 on (contacts, coils, lamps, logic blocks).
+    Binary,
+    /// Flow, l/min.
+    Flow,
+    /// Speed, rpm.
+    Speed,
+    /// A count.
+    Count,
+}
+
+impl TraceKind {
+    /// Unit shown next to the values.
+    pub fn unit(self) -> &'static str {
+        match self {
+            TraceKind::Cylinder | TraceKind::Valve { .. } | TraceKind::Binary => "",
+            TraceKind::Pressure | TraceKind::Vacuum => "bar",
+            TraceKind::Flow => "l/min",
+            TraceKind::Speed => "rpm",
+            TraceKind::Count => "",
+        }
+    }
+
+    fn of(view: PartView) -> Option<(TraceKind, f64)> {
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        Some(match view {
+            PartView::Cylinder { position, .. } => (TraceKind::Cylinder, position),
+            PartView::Valve {
+                spool,
+                three_position,
+            } => (TraceKind::Valve { three_position }, spool),
+            PartView::Gauge { bar } => (TraceKind::Pressure, bar),
+            PartView::Cup { vacuum_bar, .. } => (TraceKind::Vacuum, vacuum_bar),
+            PartView::Contact { closed } => (TraceKind::Binary, on(closed)),
+            PartView::Energized { on: e } => (TraceKind::Binary, on(e)),
+            PartView::Open { open } => (TraceKind::Binary, on(open)),
+            PartView::Flow { l_min } => (TraceKind::Flow, l_min),
+            PartView::Motor { rpm, .. } => (TraceKind::Speed, rpm),
+            PartView::Count { count, .. } => (TraceKind::Count, f64::from(count)),
+            PartView::Logic { .. } | PartView::None => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +209,32 @@ pub struct History {
 }
 
 impl History {
+    /// Comma-separated values: a time column, then one column per trace.
+    pub fn to_csv(&self, name: impl Fn(&Trace) -> String) -> String {
+        let mut out = String::from("time_s");
+        for t in &self.traces {
+            let unit = t.kind.unit();
+            let mut header = name(t).replace([',', '"', '\n'], " ");
+            if !unit.is_empty() {
+                header.push_str(&format!(" [{unit}]"));
+            }
+            out.push(',');
+            out.push_str(&header);
+        }
+        out.push('\n');
+        for (i, time) in self.times.iter().enumerate() {
+            out.push_str(&format!("{time:.4}"));
+            for t in &self.traces {
+                out.push(',');
+                if let Some(v) = t.values.get(i) {
+                    out.push_str(&format!("{v:.5}"));
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     fn drop_oldest(&mut self, n: usize) {
         let n = n.min(self.times.len());
         self.times.drain(..n);
@@ -205,9 +276,14 @@ pub enum PartView {
         part: bool,
         holding: bool,
     },
-    /// Shut-off valve: open or closed.
+    /// Shut-off valve, two-hand block or stepper module: open / output on.
     Open {
         open: bool,
+    },
+    /// Pneumatic counter.
+    Count {
+        count: u32,
+        preset: u32,
     },
     /// Air motor speed and shaft angle (rad).
     Motor {
@@ -254,18 +330,6 @@ impl Simulation {
                 })
                 .collect();
             let part = Part::build(&c.kind, &ports, &mut sim.nodes, &mut sim.edges, &mut labels);
-            let kind = match part.view(&sim.nodes, &sim.edges) {
-                PartView::Cylinder { .. } => Some(TraceKind::Cylinder),
-                PartView::Valve { three_position, .. } => Some(TraceKind::Valve { three_position }),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                sim.history.traces.push(Trace {
-                    id: c.id,
-                    kind,
-                    values: Vec::new(),
-                });
-            }
             sim.parts.push((c.id, part));
         }
         let electrical: Vec<_> = doc
@@ -281,6 +345,16 @@ impl Simulation {
         sim.electric.finish(&labels);
         sim.marks_active = vec![false; labels.marks.len()];
         sim.coils = vec![false; labels.coils.len()];
+        // Everything with a state goes into the history (the state diagram).
+        for c in &doc.components {
+            if let Some((kind, _)) = TraceKind::of(sim.view(c.id)) {
+                sim.history.traces.push(Trace {
+                    id: c.id,
+                    kind,
+                    values: Vec::new(),
+                });
+            }
+        }
         sim.record();
         sim
     }
@@ -295,17 +369,14 @@ impl Simulation {
             self.history.drop_oldest(MAX_SAMPLES / 4);
         }
         self.history.times.push(self.time as f32);
-        for t in &mut self.history.traces {
-            let v = self
-                .parts
-                .iter()
-                .find(|(id, _)| *id == t.id)
-                .map_or(0.0, |(_, p)| match p.view(&self.nodes, &self.edges) {
-                    PartView::Cylinder { position, .. } => position,
-                    PartView::Valve { spool, .. } => spool,
-                    _ => 0.0,
-                });
-            t.values.push(v as f32);
+        let values: Vec<f32> = self
+            .history
+            .traces
+            .iter()
+            .map(|t| TraceKind::of(self.view(t.id)).map_or(0.0, |(_, v)| v as f32))
+            .collect();
+        for (t, v) in self.history.traces.iter_mut().zip(values) {
+            t.values.push(v);
         }
         self.next_sample = self.time + SAMPLE_INTERVAL;
     }

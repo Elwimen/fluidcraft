@@ -310,3 +310,159 @@ impl Muscle {
         self.v = v;
     }
 }
+
+/// Pilot signal levels of the logic blocks (two-hand, stepper, counter), gauge Pa.
+const SIGNAL_ON: f64 = 1.8e5;
+const SIGNAL_OFF: f64 = 1.2e5;
+pub(crate) const C_LOGIC_OUT: f64 = 0.6e-8;
+
+/// A pilot input with hysteresis.
+#[derive(Default)]
+pub(crate) struct Signal {
+    pub node: usize,
+    pub on: bool,
+}
+
+impl Signal {
+    pub fn new(node: usize) -> Self {
+        Self { node, on: false }
+    }
+
+    /// Update; returns true on a rising edge.
+    fn update(&mut self, nodes: &[Node]) -> bool {
+        let p = gauge(nodes, self.node);
+        let was = self.on;
+        if p > SIGNAL_ON {
+            self.on = true;
+        } else if p < SIGNAL_OFF {
+            self.on = false;
+        }
+        self.on && !was
+    }
+}
+
+/// An output fed from supply when on and vented when off.
+pub(crate) struct Output {
+    pub feed: usize,
+    pub vent: usize,
+}
+
+impl Output {
+    fn set(&self, on: bool, edges: &mut [Edge]) {
+        set_c(edges, self.feed, if on { C_LOGIC_OUT } else { 0.0 });
+        set_c(edges, self.vent, if on { 0.0 } else { C_LOGIC_OUT });
+    }
+}
+
+/// Two-hand control block: both inputs within the time window, held.
+pub(crate) struct TwoHand {
+    pub inputs: [Signal; 2],
+    pub out: Output,
+    pub window: f64,
+    pub clock: f64,
+    /// Time each input came on.
+    pub since: [Option<f64>; 2],
+    pub on: bool,
+}
+
+impl TwoHand {
+    pub fn update(&mut self, dt: f64, nodes: &[Node], edges: &mut [Edge]) {
+        self.clock += dt;
+        for (i, input) in self.inputs.iter_mut().enumerate() {
+            if input.update(nodes)
+                && let Some(s) = self.since.get_mut(i)
+            {
+                *s = Some(self.clock);
+            }
+            if !input.on
+                && let Some(s) = self.since.get_mut(i)
+            {
+                *s = None;
+            }
+        }
+        self.on = match self.since {
+            [Some(a), Some(b)] => (a - b).abs() <= self.window,
+            _ => false,
+        };
+        self.out.set(self.on, edges);
+    }
+}
+
+/// Stepper module: one step of a sequence controller.
+pub(crate) struct Stepper {
+    pub yn: Signal,
+    pub zn: Signal,
+    pub x: Signal,
+    pub out: Output,
+    pub set: bool,
+}
+
+impl Stepper {
+    pub fn update(&mut self, nodes: &[Node], edges: &mut [Edge]) {
+        self.yn.update(nodes);
+        self.zn.update(nodes);
+        self.x.update(nodes);
+        // Reset has priority: the next step taking over clears this one.
+        if self.zn.on {
+            self.set = false;
+        } else if self.yn.on && self.x.on {
+            self.set = true;
+        }
+        self.out.set(self.set, edges);
+    }
+}
+
+/// Pneumatic counter.
+pub(crate) struct Counter {
+    pub count_in: Signal,
+    pub reset: Signal,
+    pub out: Output,
+    pub count: u32,
+    pub preset: u32,
+}
+
+impl Counter {
+    pub fn update(&mut self, nodes: &[Node], edges: &mut [Edge]) {
+        let pulse = self.count_in.update(nodes);
+        self.reset.update(nodes);
+        if self.reset.on {
+            self.count = 0;
+        } else if pulse {
+            self.count = self.count.saturating_add(1).min(9999);
+        }
+        self.out.set(self.count >= self.preset, edges);
+    }
+}
+
+/// Proportional 5/3 valve: the spool follows the command; flow areas open in proportion.
+pub(crate) struct Proportional {
+    /// 1 → 4, 2 → 3 (positive spool) and 1 → 2, 4 → 5 (negative spool).
+    pub plus: [usize; 2],
+    pub minus: [usize; 2],
+    pub c: f64,
+    pub command: f64,
+    pub spool: f64,
+}
+
+/// Proportional spool: full travel in this time, s.
+const PROP_TRAVEL: f64 = 0.03;
+
+impl Proportional {
+    pub fn update(&mut self, dt: f64, edges: &mut [Edge]) {
+        let step = dt / PROP_TRAVEL;
+        let target = self.command.clamp(-1.0, 1.0);
+        self.spool = if self.spool < target {
+            (self.spool + step).min(target)
+        } else {
+            (self.spool - step).max(target)
+        };
+        // A small overlap keeps the valve closed around the middle.
+        let open = |s: f64| ((s - 0.05) / 0.95).clamp(0.0, 1.0);
+        for e in self.plus {
+            set_c(edges, e, self.c * open(self.spool));
+        }
+        for e in self.minus {
+            set_c(edges, e, self.c * open(-self.spool));
+        }
+    }
+}

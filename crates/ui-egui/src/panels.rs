@@ -322,6 +322,11 @@ impl FluidApp {
                             ui.label(format!("-{vacuum_bar:.2} bar, {state}"));
                             ui.end_row();
                         }
+                        PartView::Count { count, preset } => {
+                            ui.label(name);
+                            ui.label(format!("{count} / {preset}"));
+                            ui.end_row();
+                        }
                         PartView::Open { open } => {
                             ui.label(name);
                             ui.label(if open { "open" } else { "closed" });
@@ -661,6 +666,30 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
         ComponentKind::VacuumGenerator { max_vacuum_bar } => {
             number(ui, "Rated vacuum", max_vacuum_bar, 0.05..=0.99, " bar")
         }
+        ComponentKind::ProportionalValve {
+            command_pct,
+            flow_l_min,
+        } => {
+            let mut c = ui
+                .add(egui::Slider::new(command_pct, -100.0..=100.0).text("Command %"))
+                .changed();
+            c |= number(ui, "Nominal flow", flow_l_min, 1.0..=50_000.0, " l/min");
+            c
+        }
+        ComponentKind::ProportionalRegulator { command_v } => ui
+            .add(egui::Slider::new(command_v, 0.0..=10.0).text("Command V"))
+            .changed(),
+        ComponentKind::PneumaticCounter { preset } => {
+            ui.horizontal(|ui| {
+                ui.label("Preset");
+                ui.add(egui::DragValue::new(preset).range(1..=9999))
+                    .changed()
+            })
+            .inner
+        }
+        ComponentKind::TwoHandBlock { window_s } => {
+            number(ui, "Time window", window_s, 0.05..=10.0, " s")
+        }
         ComponentKind::SuctionCup { load_kg, .. } => {
             number(ui, "Workpiece", load_kg, 0.0..=10_000.0, " kg")
         }
@@ -741,6 +770,9 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
         | ComponentKind::PressureGauge
         | ComponentKind::Junction
         | ComponentKind::QuickExhaustValve
+        | ComponentKind::Conditioner { .. }
+        | ComponentKind::Manifold { .. }
+        | ComponentKind::StepperModule { .. }
         | ComponentKind::MultiPositionCylinder { .. }
         | ComponentKind::Orifice { .. }
         | ComponentKind::ShutOffValve { .. }
@@ -990,6 +1022,80 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
                     "Closes once port 2 reaches the set pressure (does not vent)."
                 },
             );
+            c
+        }
+        ComponentKind::Conditioner { element } => {
+            let mut changed = false;
+            egui::ComboBox::from_id_salt("conditioning")
+                .selected_text(element.label())
+                .show_ui(ui, |ui| {
+                    for e in fluidcraft_model::Conditioning::ALL {
+                        changed |= ui.selectable_value(element, e, e.label()).changed();
+                    }
+                });
+            hint(
+                ui,
+                "Air preparation; in the simulation a small flow resistance.",
+            );
+            changed
+        }
+        ComponentKind::Manifold { outlets } => {
+            let c = ui
+                .horizontal(|ui| {
+                    ui.label("Outlets");
+                    ui.add(egui::DragValue::new(outlets).range(2..=8)).changed()
+                })
+                .inner;
+            hint(ui, "Unused outlets are plugged.");
+            c
+        }
+        ComponentKind::TwoHandBlock { window_s } => {
+            let c = number(ui, "Time window", window_s, 0.05..=10.0, " s");
+            hint(
+                ui,
+                "Output 2 only while both 11 and 12 are on and came on within the window.",
+            );
+            c
+        }
+        ComponentKind::StepperModule { start } => {
+            let c = ui.checkbox(start, "Start step (set at power-up)").changed();
+            hint(
+                ui,
+                "Sets when Yn (previous step) and X (its condition) are on; reset by Zn \
+                 (next step). While set, A carries P. Chain at least three steps in a ring.",
+            );
+            c
+        }
+        ComponentKind::PneumaticCounter { preset } => {
+            let c = ui
+                .horizontal(|ui| {
+                    ui.label("Preset");
+                    ui.add(egui::DragValue::new(preset).range(1..=9999))
+                        .changed()
+                })
+                .inner;
+            hint(ui, "Counts pulses at Z; A is on from the preset; Y resets.");
+            c
+        }
+        ComponentKind::ProportionalValve {
+            command_pct,
+            flow_l_min,
+        } => {
+            let mut c = ui
+                .add(egui::Slider::new(command_pct, -100.0..=100.0).text("Command %"))
+                .changed();
+            c |= number(ui, "Nominal flow", flow_l_min, 1.0..=50_000.0, " l/min");
+            hint(
+                ui,
+                "+100 %: 1 → 4 and 2 → 3 fully open; -100 %: 1 → 2 and 4 → 5.",
+            );
+            c
+        }
+        ComponentKind::ProportionalRegulator { command_v } => {
+            let c = ui
+                .add(egui::Slider::new(command_v, 0.0..=10.0).text("Command V"))
+                .changed();
+            hint(ui, "0–10 V sets 0–10 bar at port 2.");
             c
         }
         ComponentKind::QuickExhaustValve => {

@@ -54,7 +54,9 @@ circuit is kept in the browser's local storage between visits.
   vacuum switch; vacuum lines are drawn green. Also orifice and nozzle, shut-off valve,
   double one-way flow control, pilot-to-close check valve, non-relieving regulator,
   2-way pressure-control valves, spring-extend, rodless and multi-position cylinders and
-  a fluidic muscle. File ▸ Examples ▸ *Component overview* shows the whole library.
+  a fluidic muscle; air preparation units and a manifold; two-hand control block, stepper
+  modules (sequence controllers) and a pneumatic counter; proportional 5/3 valve and
+  pressure regulator. File ▸ Examples ▸ *Component overview* shows the whole library.
 - **Air reservoir** (a volume) and **tube** (length and bore: a long or capillary line
   that delays and smooths pressure changes).
 - **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a
@@ -70,8 +72,10 @@ circuit is kept in the browser's local storage between visits.
   and what each open exhaust port is fitted with (plain, silencer, throttled, plugged).
 - Give a cylinder **marks** (for example `A1-` at 0 mm and `A1+` at full stroke); a roller
   valve with the same mark label switches while the rod is there.
-- The **displacement-step diagram** under the sheet plots cylinder (and valve) positions
-  over time while simulating, and keeps the last run after you stop.
+- The **state diagram** under the sheet plots every component state over time while
+  simulating: cylinder and valve positions, pressures, vacuum, flows, motor speeds,
+  counts and switching states of contacts, coils and lamps, each on its own scale. Pick
+  the rows in *Show rows*, export everything as CSV, and it keeps the last run after Stop.
 
 ## How the simulation works
 

@@ -22,14 +22,17 @@
 - [x] Spring-extend single-acting, rodless, multi-position cylinders; fluidic muscle
 - [x] Orifice, nozzle, shut-off valve, double one-way flow control, pilot-to-close check,
       non-relieving regulator, 2-way pressure-control valves (opening / closing)
-- [ ] Supply conditioning symbols (filter, drain, dryer, lubricator, manifold), valve
-      groups (stepper modules, two-hand block), pneumatic counter, proportional valves
+- [x] Air preparation (filter with manual / automatic drain, separator, lubricator, dryer,
+      cooler), manifold, two-hand control block, stepper modules, pneumatic counter,
+      proportional 5/3 valve and pressure regulator (command set live)
+- [ ] Analog control signals wired to proportional valves (with the electronics layer)
 - [x] Displacement-step diagram panel (cylinders, optionally valves; kept after stopping)
 - [x] Configurable directional valve: 2/2, 3/2, 4/2, 5/2, 5/3 (closed / exhausted /
       pressurised centre), actuators per side (pushbutton, lever, roller, pilot, spring),
       detent, exhaust fittings (plain, silencer, throttled, plugged)
 - [x] Live settings while simulating; switch valves by hand and single-step while paused
-- [ ] State diagram (pressures, switching signals) and diagram export
+- [x] State diagram: positions, pressures, vacuum, flow, speed, counts, switching states;
+      rows chosen in Show rows; CSV export
 - [x] Rubber-band and Shift-click multi-select, group move, copy / cut / paste / duplicate
 - [x] Web build (wasm, WebGL2) with browser open/save and local autosave
 

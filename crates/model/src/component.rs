@@ -242,6 +242,40 @@ pub enum ComponentKind {
     },
     /// Quick-exhaust valve: 1 → 2 for supply; when 1 drops, 2 exhausts straight out of 3.
     QuickExhaustValve,
+    /// Air preparation element in the line: filter, separator, lubricator, dryer, cooler.
+    Conditioner {
+        element: Conditioning,
+    },
+    /// Distributor block: one inlet, `outlets` outlets; unused outlets are plugged.
+    Manifold {
+        outlets: u8,
+    },
+    /// Two-hand control block: output 2 only while both inputs 11 and 12 are on and they
+    /// came on within `window_s` of each other.
+    TwoHandBlock {
+        #[serde(default = "default_two_hand_window")]
+        window_s: f64,
+    },
+    /// Stepper module (sequence controller step): set by Yn and X together, reset by Zn;
+    /// while set its output A carries supply P. `start` makes it the step set at power-up.
+    StepperModule {
+        #[serde(default)]
+        start: bool,
+    },
+    /// Pneumatic counter: counts pulses at Z, output A on from `preset`, reset by Y.
+    PneumaticCounter {
+        preset: u32,
+    },
+    /// Proportional 5/3 valve: the spool follows `command_pct` (-100 = b … +100 = a).
+    ProportionalValve {
+        command_pct: f64,
+        #[serde(default = "default_prop_flow")]
+        flow_l_min: f64,
+    },
+    /// Proportional pressure regulator: 0–10 V command sets 0–10 bar at port 2.
+    ProportionalRegulator {
+        command_v: f64,
+    },
     /// Silencer screwed into a port.
     Silencer,
     /// Blanking plug: closes a port.
@@ -291,6 +325,42 @@ pub enum ComponentKind {
     Lamp,
 }
 
+/// What an air-preparation element is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Conditioning {
+    Filter,
+    FilterManualDrain,
+    FilterAutoDrain,
+    WaterSeparator,
+    Lubricator,
+    Dryer,
+    Cooler,
+}
+
+impl Conditioning {
+    pub const ALL: [Conditioning; 7] = [
+        Conditioning::Filter,
+        Conditioning::FilterManualDrain,
+        Conditioning::FilterAutoDrain,
+        Conditioning::WaterSeparator,
+        Conditioning::Lubricator,
+        Conditioning::Dryer,
+        Conditioning::Cooler,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Conditioning::Filter => "Air filter",
+            Conditioning::FilterManualDrain => "Filter, manual drain",
+            Conditioning::FilterAutoDrain => "Filter, automatic drain",
+            Conditioning::WaterSeparator => "Water separator",
+            Conditioning::Lubricator => "Lubricator",
+            Conditioning::Dryer => "Air dryer",
+            Conditioning::Cooler => "Cooler",
+        }
+    }
+}
+
 /// Options shared by the cylinders.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CylinderOptions {
@@ -328,6 +398,14 @@ impl CylinderOptions {
     }
 }
 
+fn default_two_hand_window() -> f64 {
+    0.5
+}
+
+fn default_prop_flow() -> f64 {
+    400.0
+}
+
 fn default_true() -> bool {
     true
 }
@@ -353,11 +431,13 @@ fn default_cushion_pct() -> f64 {
 }
 
 /// Library categories in palette order.
-pub const LIBRARY_CATEGORIES: [&str; 9] = [
+pub const LIBRARY_CATEGORIES: [&str; 11] = [
     "Supply",
     "Directional valves",
     "Pressure valves",
     "Flow and logic",
+    "Valve groups",
+    "Proportional",
     "Actuators",
     "Vacuum",
     "Measuring",
@@ -507,6 +587,55 @@ impl ComponentKind {
                 "Supply",
                 "Air reservoir",
                 ComponentKind::Reservoir { volume_l: 0.4 },
+            ),
+            e(
+                "Supply",
+                "Air filter",
+                ComponentKind::Conditioner {
+                    element: Conditioning::Filter,
+                },
+            ),
+            e(
+                "Supply",
+                "Filter, manual drain",
+                ComponentKind::Conditioner {
+                    element: Conditioning::FilterManualDrain,
+                },
+            ),
+            e(
+                "Supply",
+                "Filter, automatic drain",
+                ComponentKind::Conditioner {
+                    element: Conditioning::FilterAutoDrain,
+                },
+            ),
+            e(
+                "Supply",
+                "Water separator",
+                ComponentKind::Conditioner {
+                    element: Conditioning::WaterSeparator,
+                },
+            ),
+            e(
+                "Supply",
+                "Lubricator",
+                ComponentKind::Conditioner {
+                    element: Conditioning::Lubricator,
+                },
+            ),
+            e(
+                "Supply",
+                "Air dryer",
+                ComponentKind::Conditioner {
+                    element: Conditioning::Dryer,
+                },
+            ),
+            e(
+                "Supply",
+                "Cooler",
+                ComponentKind::Conditioner {
+                    element: Conditioning::Cooler,
+                },
             ),
             e(
                 "Supply",
@@ -717,6 +846,42 @@ impl ComponentKind {
                 },
             ),
             e("Measuring", "Flow meter", ComponentKind::FlowMeter),
+            e("Supply", "Manifold", ComponentKind::Manifold { outlets: 4 }),
+            e(
+                "Valve groups",
+                "Two-hand control block",
+                ComponentKind::TwoHandBlock {
+                    window_s: default_two_hand_window(),
+                },
+            ),
+            e(
+                "Valve groups",
+                "Stepper module",
+                ComponentKind::StepperModule { start: false },
+            ),
+            e(
+                "Valve groups",
+                "Stepper module (start step)",
+                ComponentKind::StepperModule { start: true },
+            ),
+            e(
+                "Valve groups",
+                "Pneumatic counter",
+                ComponentKind::PneumaticCounter { preset: 3 },
+            ),
+            e(
+                "Proportional",
+                "Proportional 5/3-way valve",
+                ComponentKind::ProportionalValve {
+                    command_pct: 0.0,
+                    flow_l_min: default_prop_flow(),
+                },
+            ),
+            e(
+                "Proportional",
+                "Proportional pressure regulator",
+                ComponentKind::ProportionalRegulator { command_v: 4.0 },
+            ),
             e("Lines", "Silencer", ComponentKind::Silencer),
             e("Lines", "Blanking plug", ComponentKind::Plug),
             e("Measuring", "Pressure gauge", ComponentKind::PressureGauge),
@@ -837,6 +1002,13 @@ impl ComponentKind {
                 }
             }
             ComponentKind::MultiPositionCylinder { .. } => "Multi-position cylinder",
+            ComponentKind::Conditioner { element } => element.label(),
+            ComponentKind::Manifold { .. } => "Manifold",
+            ComponentKind::TwoHandBlock { .. } => "Two-hand control block",
+            ComponentKind::StepperModule { .. } => "Stepper module",
+            ComponentKind::PneumaticCounter { .. } => "Pneumatic counter",
+            ComponentKind::ProportionalValve { .. } => "Proportional 5/3-way valve",
+            ComponentKind::ProportionalRegulator { .. } => "Proportional pressure regulator",
             ComponentKind::FluidicMuscle { .. } => "Fluidic muscle",
             ComponentKind::VacuumGenerator { .. } => "Vacuum generator",
             ComponentKind::SuctionCup { .. } => "Suction cup",
@@ -915,6 +1087,11 @@ impl ComponentKind {
             | ComponentKind::DoubleFlowControl { .. }
             | ComponentKind::PressureControlValve { .. }
             | ComponentKind::VacuumGenerator { .. }
+            | ComponentKind::TwoHandBlock { .. }
+            | ComponentKind::StepperModule { .. }
+            | ComponentKind::PneumaticCounter { .. }
+            | ComponentKind::ProportionalValve { .. }
+            | ComponentKind::ProportionalRegulator { .. }
             | ComponentKind::ShuttleValve
             | ComponentKind::TwoPressureValve => "V",
             ComponentKind::MultiPositionCylinder { .. }
@@ -922,7 +1099,10 @@ impl ComponentKind {
             | ComponentKind::SuctionCup { .. } => "A",
             ComponentKind::VacuumSwitch { .. } => "B",
             ComponentKind::SemiRotaryActuator { .. } | ComponentKind::AirMotor { .. } => "A",
-            ComponentKind::Silencer | ComponentKind::Plug => "",
+            ComponentKind::Silencer
+            | ComponentKind::Plug
+            | ComponentKind::Conditioner { .. }
+            | ComponentKind::Manifold { .. } => "",
             ComponentKind::FlowMeter => "F",
             ComponentKind::SingleActingCylinder { .. }
             | ComponentKind::DoubleActingCylinder { .. } => "A",
@@ -1036,6 +1216,48 @@ impl ComponentKind {
                 port("3", 30.0, 0.0, Exhaust),
             ],
             ComponentKind::Silencer | ComponentKind::Plug => vec![port("", 0.0, -10.0, Working)],
+            ComponentKind::Conditioner { .. } => {
+                vec![port("1", 0.0, 30.0, Supply), port("2", 0.0, -30.0, Working)]
+            }
+            ComponentKind::Manifold { outlets } => {
+                const NAMES: [&str; 8] = ["2", "3", "4", "5", "6", "7", "8", "9"];
+                let n = (*outlets).clamp(2, 8) as usize;
+                let mut v = vec![port("1", 0.0, 20.0, Supply)];
+                for (i, name) in NAMES.iter().take(n).enumerate() {
+                    let x = (i as f32 - (n as f32 - 1.0) / 2.0) * 20.0;
+                    v.push(port(name, x, -20.0, Working));
+                }
+                v
+            }
+            ComponentKind::TwoHandBlock { .. } => vec![
+                port("1", 0.0, 20.0, Supply),
+                port("11", -40.0, 0.0, Pilot),
+                port("12", 40.0, 0.0, Pilot),
+                port("2", 0.0, -20.0, Working),
+            ],
+            ComponentKind::StepperModule { .. } => vec![
+                port("P", 0.0, 20.0, Supply),
+                port("Yn", -50.0, 0.0, Pilot),
+                port("Zn", 50.0, 0.0, Pilot),
+                port("X", 20.0, -20.0, Pilot),
+                port("A", -20.0, -20.0, Working),
+            ],
+            ComponentKind::PneumaticCounter { .. } => vec![
+                port("P", 0.0, 20.0, Supply),
+                port("Z", -40.0, 0.0, Pilot),
+                port("Y", 40.0, 0.0, Pilot),
+                port("A", 0.0, -20.0, Working),
+            ],
+            ComponentKind::ProportionalValve { .. } => vec![
+                port("1", 20.0, 20.0, Supply),
+                port("2", 30.0, -20.0, Working),
+                port("3", 30.0, 20.0, Exhaust),
+                port("4", 10.0, -20.0, Working),
+                port("5", 10.0, 20.0, Exhaust),
+            ],
+            ComponentKind::ProportionalRegulator { .. } => {
+                vec![port("1", 0.0, 30.0, Supply), port("2", 0.0, -30.0, Working)]
+            }
             ComponentKind::SemiRotaryActuator { .. } | ComponentKind::AirMotor { .. } => vec![
                 port("A", -20.0, 30.0, Working),
                 port("B", 20.0, 30.0, Working),
@@ -1163,7 +1385,23 @@ impl ComponentKind {
             ComponentKind::PressureControlValve { set_bar, .. } => {
                 range("set_bar", *set_bar, 0.0, 16.0)
             }
-            ComponentKind::ShutOffValve { .. } => Ok(()),
+            ComponentKind::ShutOffValve { .. } | ComponentKind::Conditioner { .. } => Ok(()),
+            ComponentKind::Manifold { outlets } => range("outlets", f64::from(*outlets), 2.0, 8.0),
+            ComponentKind::TwoHandBlock { window_s } => range("window_s", *window_s, 0.05, 10.0),
+            ComponentKind::StepperModule { .. } => Ok(()),
+            ComponentKind::PneumaticCounter { preset } => {
+                range("preset", f64::from(*preset), 1.0, 9999.0)
+            }
+            ComponentKind::ProportionalValve {
+                command_pct,
+                flow_l_min,
+            } => {
+                range("command_pct", *command_pct, -100.0, 100.0)?;
+                range("flow_l_min", *flow_l_min, 1.0, 50_000.0)
+            }
+            ComponentKind::ProportionalRegulator { command_v } => {
+                range("command_v", *command_v, 0.0, 10.0)
+            }
             ComponentKind::SemiRotaryActuator {
                 swing_deg,
                 displacement_cm3,

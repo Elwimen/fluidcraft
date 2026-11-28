@@ -37,6 +37,11 @@ pub enum FileAction {
         json: String,
         ask_path: bool,
     },
+    /// Save some other text (the state diagram as CSV) under a suggested name.
+    Export {
+        file_name: String,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +103,10 @@ pub struct FluidApp {
     pub(crate) show_diagram: bool,
     /// Seconds of history shown in the diagram.
     pub(crate) diagram_window: f32,
-    pub(crate) diagram_valves: bool,
+    /// State diagram rows the user switched on or off (others use the default).
+    pub(crate) diagram_rows: std::collections::HashMap<ComponentId, bool>,
+    /// A file action raised outside the menu (diagram export), returned from [`Self::ui`].
+    pub(crate) pending_action: Option<FileAction>,
     /// The diagram of the last run, kept after the simulation stops.
     pub(crate) last_history: Option<fluidcraft_sim::History>,
     pub(crate) clipboard: Option<fluidcraft_model::Clip>,
@@ -135,7 +143,8 @@ impl FluidApp {
             show_port_numbers: true,
             show_diagram: true,
             diagram_window: 10.0,
-            diagram_valves: false,
+            diagram_rows: std::collections::HashMap::new(),
+            pending_action: None,
             last_history: None,
             clipboard: None,
             pointer_sheet: None,
@@ -418,6 +427,9 @@ impl FluidApp {
             // The panels were drawn before the sheet changed the selection this frame.
             ctx.request_repaint();
         }
+        if action.is_none() {
+            action = self.pending_action.take();
+        }
         if let Some(s) = &mut self.sim {
             if !s.paused {
                 let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05) as f64;
@@ -550,7 +562,7 @@ impl FluidApp {
                     ui.close();
                 }
                 ui.checkbox(&mut self.show_port_numbers, "Port numbers");
-                ui.checkbox(&mut self.show_diagram, "Displacement-step diagram");
+                ui.checkbox(&mut self.show_diagram, "State diagram");
             });
             ui.menu_button("Simulation", |ui| {
                 let label = if self.sim.is_some() {

@@ -1,13 +1,15 @@
-//! Displacement-step diagram: cylinder positions (and optionally valve positions) over time,
-//! one row per component, drawn live from the simulation's history.
+//! State diagram: every recorded component state over time, one row per component, each
+//! scaled to its own unit: cylinder positions (the displacement-step diagram), valve
+//! positions, pressures, vacuum, flows, speeds, counts and switching states.
 
 use egui::{Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use fluidcraft_sim::{History, TraceKind};
+use fluidcraft_model::ComponentId;
+use fluidcraft_sim::{History, Trace, TraceKind};
 
-use crate::{FluidApp, Theme};
+use crate::{FileAction, FluidApp, Theme};
 
 const ROW_HEIGHT: f32 = 44.0;
-const LABEL_WIDTH: f32 = 96.0;
+const LABEL_WIDTH: f32 = 110.0;
 
 /// A tick spacing that leaves at least `min_px` between ticks.
 fn tick_step(window: f32, width: f32, min_px: f32) -> f32 {
@@ -19,11 +21,106 @@ fn tick_step(window: f32, width: f32, min_px: f32) -> f32 {
     60.0
 }
 
+/// Rows shown when nobody has chosen: everything but valve spools, which are many and
+/// mostly mirror the cylinders.
+fn shown_by_default(kind: TraceKind) -> bool {
+    !matches!(kind, TraceKind::Valve { .. })
+}
+
+/// Value range and labelled levels of a row.
+fn scale(trace: &Trace) -> (f32, f32, Vec<(f32, String)>) {
+    let fixed = |lo: f32, hi: f32, levels: &[(f32, &str)]| {
+        (
+            lo,
+            hi,
+            levels.iter().map(|(v, t)| (*v, (*t).to_string())).collect(),
+        )
+    };
+    match trace.kind {
+        TraceKind::Cylinder => fixed(0.0, 1.0, &[(0.0, "0"), (1.0, "1")]),
+        TraceKind::Valve {
+            three_position: false,
+        } => fixed(0.0, 1.0, &[(0.0, "b"), (1.0, "a")]),
+        TraceKind::Valve {
+            three_position: true,
+        } => fixed(-1.0, 1.0, &[(-1.0, "b"), (0.0, "0"), (1.0, "a")]),
+        TraceKind::Binary => fixed(0.0, 1.0, &[(0.0, "off"), (1.0, "on")]),
+        TraceKind::Pressure
+        | TraceKind::Vacuum
+        | TraceKind::Flow
+        | TraceKind::Speed
+        | TraceKind::Count => {
+            // From zero to a rounded maximum of everything recorded in this run.
+            let max = trace.values.iter().fold(0.0_f32, |m, v| m.max(*v));
+            let min = trace.values.iter().fold(0.0_f32, |m, v| m.min(*v));
+            let nice = |x: f32| {
+                let x = x.max(1e-3);
+                let p = 10f32.powf(x.log10().floor());
+                [1.0, 2.0, 5.0, 10.0]
+                    .iter()
+                    .map(|m| m * p)
+                    .find(|m| *m >= x)
+                    .unwrap_or(10.0 * p)
+            };
+            let floor = if trace.kind == TraceKind::Count {
+                1.0
+            } else {
+                0.1
+            };
+            let hi = nice(max.max(floor));
+            let lo = if min < 0.0 { -nice(-min) } else { 0.0 };
+            let unit = trace.kind.unit();
+            let fmt = |v: f32| {
+                if unit.is_empty() {
+                    format!("{v}")
+                } else {
+                    format!("{v} {unit}")
+                }
+            };
+            (lo, hi, vec![(lo, fmt(lo)), (hi, fmt(hi))])
+        }
+    }
+}
+
 impl FluidApp {
+    fn row_visible(&self, trace: &Trace) -> bool {
+        self.diagram_rows
+            .get(&trace.id)
+            .copied()
+            .unwrap_or_else(|| shown_by_default(trace.kind))
+    }
+
+    fn component_name(&self, id: ComponentId) -> String {
+        self.editor
+            .doc
+            .component(id)
+            .map(|c| {
+                if c.label.is_empty() {
+                    c.kind.display_name().to_string()
+                } else {
+                    c.label.clone()
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    fn history(&self) -> Option<&History> {
+        match (&self.sim, &self.last_history) {
+            (Some(s), _) => Some(s.sim.history()),
+            (None, Some(h)) => Some(h),
+            (None, None) => None,
+        }
+    }
+
     pub(crate) fn diagram(&mut self, ui: &mut Ui, theme: &Theme) {
-        let (mut window, mut valves) = (self.diagram_window, self.diagram_valves);
+        let mut window = self.diagram_window;
+        let mut changes: Vec<(ComponentId, bool)> = Vec::new();
+        let mut export = false;
+        let Some(history) = self.history() else {
+            return;
+        };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Displacement-step diagram").strong());
+            ui.label(egui::RichText::new("State diagram").strong());
             ui.separator();
             ui.label("Window");
             ui.add(
@@ -31,17 +128,56 @@ impl FluidApp {
                     .logarithmic(true)
                     .suffix(" s"),
             );
-            ui.checkbox(&mut valves, "Valves");
+            ui.menu_button("Show rows", |ui| {
+                if ui.button("All").clicked() {
+                    changes.extend(history.traces.iter().map(|t| (t.id, true)));
+                }
+                if ui.button("None").clicked() {
+                    changes.extend(history.traces.iter().map(|t| (t.id, false)));
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for t in &history.traces {
+                            let mut on = self.row_visible(t);
+                            if ui.checkbox(&mut on, self.component_name(t.id)).changed() {
+                                changes.push((t.id, on));
+                            }
+                        }
+                    });
+            });
+            if ui
+                .button("Export CSV…")
+                .on_hover_text("Save all recorded values as a table")
+                .clicked()
+            {
+                export = true;
+            }
             if self.sim.is_none() {
                 ui.label(egui::RichText::new("(last run)").weak());
             }
         });
+        let csv = export.then(|| history.to_csv(|t| self.component_name(t.id)));
         self.diagram_window = window;
-        self.diagram_valves = valves;
-        let history = match (&self.sim, &self.last_history) {
-            (Some(s), _) => s.sim.history(),
-            (None, Some(h)) => h,
-            (None, None) => return,
+        for (id, on) in changes {
+            self.diagram_rows.insert(id, on);
+        }
+        if let Some(text) = csv {
+            let base = self
+                .doc_name
+                .as_deref()
+                .unwrap_or("circuit")
+                .trim_end_matches(".json")
+                .trim_end_matches(".fluidcraft")
+                .to_string();
+            self.pending_action = Some(FileAction::Export {
+                file_name: format!("{base}-states.csv"),
+                text,
+            });
+        }
+        let Some(history) = self.history() else {
+            return;
         };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -53,13 +189,13 @@ impl FluidApp {
         let t_last = history.times.last().copied().unwrap_or(0.0);
         let t_end = t_last.max(window);
         let t_start = t_end - window;
-        let traces: Vec<_> = history
+        let traces: Vec<&Trace> = history
             .traces
             .iter()
-            .filter(|t| self.diagram_valves || t.kind == TraceKind::Cylinder)
+            .filter(|t| self.row_visible(t))
             .collect();
         if traces.is_empty() {
-            ui.label(egui::RichText::new("No cylinders in this circuit.").weak());
+            ui.label(egui::RichText::new("Nothing to show: pick rows in the Show menu.").weak());
             return;
         }
         let width = ui.available_width();
@@ -69,22 +205,10 @@ impl FluidApp {
         for trace in traces {
             let (row, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
             let painter = ui.painter_at(row);
-            let name = self
-                .editor
-                .doc
-                .component(trace.id)
-                .map(|c| {
-                    if c.label.is_empty() {
-                        c.kind.display_name().to_string()
-                    } else {
-                        c.label.clone()
-                    }
-                })
-                .unwrap_or_default();
             painter.text(
                 pos2(row.left() + 4.0, row.center().y),
                 egui::Align2::LEFT_CENTER,
-                name,
+                self.component_name(trace.id),
                 egui::FontId::proportional(12.0),
                 theme.text,
             );
@@ -93,17 +217,9 @@ impl FluidApp {
                 pos2(row.right() - 8.0, row.bottom() - 6.0),
             );
             painter.rect_filled(plot, 2.0, theme.sheet);
-            let (lo, hi, levels): (f32, f32, &[(f32, &str)]) = match trace.kind {
-                TraceKind::Cylinder => (0.0, 1.0, &[(0.0, "0"), (1.0, "1")]),
-                TraceKind::Valve {
-                    three_position: false,
-                } => (0.0, 1.0, &[(0.0, "b"), (1.0, "a")]),
-                TraceKind::Valve {
-                    three_position: true,
-                } => (-1.0, 1.0, &[(-1.0, "b"), (0.0, "0"), (1.0, "a")]),
-            };
-            let y_of = |v: f32| plot.bottom() - (v - lo) / (hi - lo) * plot.height();
-            for (v, text) in levels {
+            let (lo, hi, levels) = scale(trace);
+            let y_of = |v: f32| plot.bottom() - (v - lo) / (hi - lo).max(1e-6) * plot.height();
+            for (v, text) in &levels {
                 let y = y_of(*v);
                 painter.line_segment(
                     [pos2(plot.left(), y), pos2(plot.right(), y)],
@@ -112,7 +228,7 @@ impl FluidApp {
                 painter.text(
                     pos2(plot.left() - 4.0, y),
                     egui::Align2::RIGHT_CENTER,
-                    *text,
+                    text,
                     egui::FontId::proportional(9.0),
                     theme.text_dim,
                 );
@@ -129,14 +245,23 @@ impl FluidApp {
                 guard += 1;
             }
             let color = match trace.kind {
-                TraceKind::Cylinder => theme.line_live,
+                TraceKind::Cylinder | TraceKind::Pressure | TraceKind::Flow => theme.line_live,
                 TraceKind::Valve { .. } => theme.symbol_dim,
+                TraceKind::Vacuum => theme.line_vacuum,
+                TraceKind::Binary => theme.wire_live,
+                TraceKind::Speed | TraceKind::Count => theme.selected,
             };
+            // Switching states and counts are steps, not slopes.
+            let stepped = matches!(trace.kind, TraceKind::Binary | TraceKind::Count);
             let points = series(history, &trace.values, t_start, t_end, plot.width());
-            let pts: Vec<Pos2> = points
-                .into_iter()
-                .map(|(t, v)| pos2(x_of(plot, t), y_of(v.clamp(lo, hi))))
-                .collect();
+            let mut pts: Vec<Pos2> = Vec::with_capacity(points.len() * 2);
+            for (t, v) in points {
+                let p = pos2(x_of(plot, t), y_of(v.clamp(lo, hi)));
+                if stepped && let Some(prev) = pts.last().copied() {
+                    pts.push(pos2(p.x, prev.y));
+                }
+                pts.push(p);
+            }
             if pts.len() >= 2 {
                 painter.add(Shape::line(pts, Stroke::new(2.0, color)));
             }
@@ -206,5 +331,26 @@ mod tests {
         );
         assert!(series(&history, &[], 0.0, 1.0, 100.0).is_empty());
         assert!(tick_step(10.0, 0.0, 70.0) > 0.0);
+    }
+
+    #[test]
+    fn measured_rows_scale_to_a_round_maximum() {
+        let trace = Trace {
+            id: ComponentId(1),
+            kind: TraceKind::Pressure,
+            values: vec![0.0, 3.2, 5.9],
+        };
+        let (lo, hi, levels) = scale(&trace);
+        assert_eq!((lo, hi), (0.0, 10.0));
+        assert_eq!(levels.last().map(|l| l.1.as_str()), Some("10 bar"));
+        let binary = Trace {
+            id: ComponentId(2),
+            kind: TraceKind::Binary,
+            values: vec![],
+        };
+        assert_eq!(scale(&binary).1, 1.0);
+        assert!(!shown_by_default(TraceKind::Valve {
+            three_position: false
+        }));
     }
 }

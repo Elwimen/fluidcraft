@@ -95,14 +95,14 @@ mod web {
         Ok(())
     }
 
-    /// Download `text` as a file called `name`.
-    fn download(name: &str, text: &str) -> Result<(), String> {
+    /// Download `text` as a file called `name` with media type `mime`.
+    fn download(name: &str, text: &str, mime: &str) -> Result<(), String> {
         let document = web_sys::window()
             .and_then(|w| w.document())
             .ok_or("no document")?;
         let parts = js_sys::Array::of1(&JsValue::from_str(text));
         let options = web_sys::BlobPropertyBag::new();
-        options.set_type("application/json");
+        options.set_type(mime);
         let blob =
             web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).map_err(js_error)?;
         let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)?;
@@ -165,9 +165,15 @@ mod web {
                 }
                 Some(FileAction::Save { json, .. }) => {
                     let name = file_name(&self.fluid);
-                    match download(&name, &json) {
+                    match download(&name, &json, "application/json") {
                         Ok(()) => self.fluid.mark_saved(name),
                         Err(e) => self.fluid.set_status(format!("Cannot save: {e}")),
+                    }
+                }
+                Some(FileAction::Export { file_name, text }) => {
+                    match download(&file_name, &text, "text/csv") {
+                        Ok(()) => self.fluid.set_status(format!("Downloaded {file_name}.")),
+                        Err(e) => self.fluid.set_status(format!("Cannot export: {e}")),
                     }
                 }
                 None => {}

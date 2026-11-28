@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use fluidcraft_model::{Actuator, ComponentKind, Exhaust, PortRole, ValveSpec};
 
 use crate::pneumatic::{
-    C_CUP_OPEN, C_EJECTOR_SUPPLY, C_MOTOR_LEAK, C_QUICK_IN, Cup, Ejector, Motor, Muscle,
-    PilotedCheck, QuickExhaust, Regulator, Relief,
+    C_CUP_OPEN, C_EJECTOR_SUPPLY, C_LOGIC_OUT, C_MOTOR_LEAK, C_QUICK_IN, Counter, Cup, Ejector,
+    Motor, Muscle, Output, PilotedCheck, Proportional, QuickExhaust, Regulator, Relief, Signal,
+    Stepper, TwoHand,
 };
 use crate::{ATM, Edge, Node, P_ATM, PartView};
 use fluidcraft_model::valve::DEFAULT_FLOW_L_MIN;
@@ -112,6 +113,10 @@ pub(crate) enum Part {
         a: usize,
         b: usize,
     },
+    TwoHand(TwoHand),
+    Stepper(Stepper),
+    Counter(Counter),
+    Proportional(Proportional),
 }
 
 /// Inputs on one side of a valve.
@@ -309,6 +314,17 @@ const DELAY_VOLUME: f64 = 0.1e-3;
 const DELAY_SWITCH_BAR: f64 = 3.0;
 const C_METER: f64 = 3.0e-8;
 const C_SHUTOFF: f64 = 2.0e-8;
+
+/// Output of a logic block: fed from `supply`, vented when off.
+fn output(supply: usize, out: usize, edges: &mut Vec<Edge>) -> Output {
+    let feed = push(edges, Edge::new(supply, out, 0.0));
+    let mut vent = Edge::new(out, ATM, C_LOGIC_OUT);
+    vent.vents = true;
+    Output {
+        feed,
+        vent: push(edges, vent),
+    }
+}
 
 fn cylinder_spec(
     bore_mm: f64,
@@ -709,6 +725,80 @@ impl Part {
                 Part::Static
             }
             ComponentKind::Plug => Part::Static,
+            ComponentKind::Conditioner { element } => {
+                use fluidcraft_model::Conditioning;
+                let c = match element {
+                    Conditioning::Dryer => 1.5e-8,
+                    Conditioning::Cooler => 2.5e-8,
+                    _ => 2.0e-8,
+                };
+                push(edges, Edge::new(port(ports, 0), port(ports, 1), c));
+                Part::Static
+            }
+            ComponentKind::Manifold { .. } => {
+                nodes.push(Node::volume(2.0e-6));
+                let block = nodes.len() - 1;
+                // Unused outlets are plugged, so only wired ports join the block.
+                for p in ports.iter().filter(|p| **p != ATM) {
+                    push(edges, Edge::new(*p, block, 3.0e-8));
+                }
+                Part::Static
+            }
+            ComponentKind::TwoHandBlock { window_s } => Part::TwoHand(TwoHand {
+                inputs: [Signal::new(port(ports, 1)), Signal::new(port(ports, 2))],
+                out: output(port(ports, 0), port(ports, 3), edges),
+                window: *window_s,
+                clock: 0.0,
+                since: [None, None],
+                on: false,
+            }),
+            ComponentKind::StepperModule { start } => Part::Stepper(Stepper {
+                yn: Signal::new(port(ports, 1)),
+                zn: Signal::new(port(ports, 2)),
+                x: Signal::new(port(ports, 3)),
+                out: output(port(ports, 0), port(ports, 4), edges),
+                set: *start,
+            }),
+            ComponentKind::PneumaticCounter { preset } => Part::Counter(Counter {
+                count_in: Signal::new(port(ports, 1)),
+                reset: Signal::new(port(ports, 2)),
+                out: output(port(ports, 0), port(ports, 3), edges),
+                count: 0,
+                preset: *preset,
+            }),
+            ComponentKind::ProportionalValve {
+                command_pct,
+                flow_l_min,
+            } => {
+                let p = |i| port(ports, i);
+                let (p1, p2, p3, p4, p5) = (p(0), p(1), p(2), p(3), p(4));
+                let mut vented = |a, b| {
+                    let mut e = Edge::new(a, b, 0.0);
+                    e.vents = b == p3 || b == p5;
+                    push(edges, e)
+                };
+                let plus = [vented(p1, p4), vented(p2, p3)];
+                let minus = [vented(p1, p2), vented(p4, p5)];
+                Part::Proportional(Proportional {
+                    plus,
+                    minus,
+                    c: valve_c(*flow_l_min),
+                    command: command_pct / 100.0,
+                    spool: 0.0,
+                })
+            }
+            ComponentKind::ProportionalRegulator { command_v } => {
+                let (p1, p2) = (port(ports, 0), port(ports, 1));
+                let feed = push(edges, Edge::new(p1, p2, 0.0));
+                let mut relief = Edge::new(p2, ATM, 0.0);
+                relief.vents = true;
+                Part::Regulator(Regulator {
+                    out: p2,
+                    feed,
+                    relief: Some(push(edges, relief)),
+                    set: command_v.clamp(0.0, 10.0) * 1.0e5,
+                })
+            }
             ComponentKind::FlowMeter => Part::Meter {
                 edge: push(edges, Edge::new(port(ports, 0), port(ports, 1), C_METER)),
             },
@@ -839,6 +929,29 @@ impl Part {
                 }
                 true
             }
+            (
+                Part::Proportional(p),
+                ComponentKind::ProportionalValve {
+                    command_pct,
+                    flow_l_min,
+                },
+            ) => {
+                p.command = command_pct / 100.0;
+                p.c = valve_c(*flow_l_min);
+                true
+            }
+            (Part::Regulator(r), ComponentKind::ProportionalRegulator { command_v }) => {
+                r.set = command_v.clamp(0.0, 10.0) * 1.0e5;
+                true
+            }
+            (Part::Counter(c), ComponentKind::PneumaticCounter { preset }) => {
+                c.preset = *preset;
+                true
+            }
+            (Part::TwoHand(t), ComponentKind::TwoHandBlock { window_s }) => {
+                t.window = *window_s;
+                true
+            }
             (Part::Ejector(e), ComponentKind::VacuumGenerator { max_vacuum_bar }) => {
                 e.max_vacuum = max_vacuum_bar * 1.0e5;
                 true
@@ -967,6 +1080,16 @@ impl Part {
             },
             Part::ShutOff { open, .. } => PartView::Open { open: *open },
             Part::Ejector(_) | Part::DoubleRestriction { .. } => PartView::None,
+            Part::TwoHand(t) => PartView::Open { open: t.on },
+            Part::Stepper(st) => PartView::Open { open: st.set },
+            Part::Counter(c) => PartView::Count {
+                count: c.count,
+                preset: c.preset,
+            },
+            Part::Proportional(p) => PartView::Valve {
+                spool: p.spool,
+                three_position: true,
+            },
             Part::Gauge { node } => PartView::Gauge { bar: gauge(*node) },
             Part::Valve(v) | Part::Delay { valve: v, .. } => PartView::Valve {
                 spool: v.spool,
@@ -1008,6 +1131,10 @@ impl Part {
                 pair.1.update_edges(edges);
             }
             Part::Cup(c) => c.update(edges),
+            Part::TwoHand(t) => t.update(dt, nodes, edges),
+            Part::Stepper(st) => st.update(nodes, edges),
+            Part::Counter(c) => c.update(nodes, edges),
+            Part::Proportional(p) => p.update(dt, edges),
             Part::ShutOff { edge, open, .. } => {
                 if let Some(e) = edges.get_mut(*edge) {
                     e.c = if *open { C_SHUTOFF } else { 0.0 };

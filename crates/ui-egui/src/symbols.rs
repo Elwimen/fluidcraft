@@ -186,6 +186,19 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
         }
         ComponentKind::OneWayFlowControl { .. } => b(-12.0, -30.0, 22.0, 30.0),
         ComponentKind::PilotedCheckValve { .. } => b(-30.0, -30.0, 12.0, 30.0),
+        ComponentKind::Conditioner { .. } => b(-12.0, -30.0, 16.0, 30.0),
+        ComponentKind::Manifold { outlets } => {
+            let half = (f32::from((*outlets).clamp(2, 8)) - 1.0) * 10.0 + 10.0;
+            b(-half, -20.0, half, 20.0)
+        }
+        ComponentKind::TwoHandBlock { .. } | ComponentKind::PneumaticCounter { .. } => {
+            b(-40.0, -20.0, 40.0, 20.0)
+        }
+        ComponentKind::StepperModule { .. } => b(-50.0, -20.0, 50.0, 20.0),
+        ComponentKind::ProportionalValve { .. } => {
+            bounds(&ComponentKind::Valve(proportional_spec()))
+        }
+        ComponentKind::ProportionalRegulator { .. } => b(-22.0, -30.0, 40.0, 30.0),
         ComponentKind::MultiPositionCylinder { .. } => b(-62.0, -12.0, 110.0, 20.0),
         ComponentKind::FluidicMuscle { .. } => b(-42.0, -16.0, 50.0, 16.0),
         ComponentKind::VacuumGenerator { .. } => b(-30.0, -12.0, 36.0, 20.0),
@@ -679,7 +692,169 @@ fn draw_more(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool
                 );
             }
         }
+        ComponentKind::Conditioner { element } => conditioner(pen, *element),
+        ComponentKind::Manifold { outlets } => {
+            let n = f32::from((*outlets).clamp(2, 8));
+            let half = (n - 1.0) * 10.0 + 8.0;
+            pen.rect((-half, -8.0), (half, 8.0));
+            pen.line((0.0, 8.0), (0.0, 20.0));
+            for i in 0..(n as usize) {
+                let x = (i as f32 - (n - 1.0) / 2.0) * 20.0;
+                pen.line((x, -8.0), (x, -20.0));
+                pen.thin_line((0.0, 0.0), (x, -8.0));
+            }
+        }
+        ComponentKind::TwoHandBlock { .. } => {
+            logic_box(pen, (-30.0, -12.0), (30.0, 12.0), "& t", active(view));
+            pen.line((-40.0, 0.0), (-30.0, 0.0));
+            pen.line((30.0, 0.0), (40.0, 0.0));
+            pen.line((0.0, 12.0), (0.0, 20.0));
+            pen.line((0.0, -12.0), (0.0, -20.0));
+        }
+        ComponentKind::StepperModule { start } => {
+            let text = if *start { "Step (start)" } else { "Step" };
+            logic_box(pen, (-40.0, -12.0), (40.0, 12.0), text, active(view));
+            pen.line((-50.0, 0.0), (-40.0, 0.0));
+            pen.line((40.0, 0.0), (50.0, 0.0));
+            pen.line((20.0, -12.0), (20.0, -20.0));
+            pen.line((-20.0, -12.0), (-20.0, -20.0));
+            pen.line((0.0, 12.0), (0.0, 20.0));
+        }
+        ComponentKind::PneumaticCounter { preset } => {
+            let text = match view {
+                PartView::Count { count, preset } => format!("{count}/{preset}"),
+                _ => format!("0/{preset}"),
+            };
+            let done = matches!(view, PartView::Count { count, preset } if count >= preset);
+            logic_box(pen, (-30.0, -12.0), (30.0, 12.0), &text, done);
+            pen.line((-40.0, 0.0), (-30.0, 0.0));
+            pen.line((30.0, 0.0), (40.0, 0.0));
+            pen.line((0.0, 12.0), (0.0, 20.0));
+            pen.line((0.0, -12.0), (0.0, -20.0));
+        }
+        ComponentKind::ProportionalValve { command_pct, .. } => {
+            valve(pen, &proportional_spec(), spool(view), open_ports);
+            // Proportional: a long arrow across the body.
+            pen.flow((-30.0, 18.0), (70.0, -18.0));
+            if pen.captions {
+                pen.text(
+                    (20.0, -22.0),
+                    &format!("{command_pct:+.0} %"),
+                    7.0,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::ProportionalRegulator { command_v } => {
+            regulator(pen, *command_v, false, true);
+            pen.rect((20.0, -6.0), (28.0, 6.0));
+            pen.flow((19.0, 8.0), (29.0, -8.0));
+            if pen.captions {
+                pen.text(
+                    (30.0, 0.0),
+                    &format!("{command_v:.1} V"),
+                    7.0,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
         _ => {}
+    }
+}
+
+/// The proportional 5/3 valve drawn with the configurable-valve geometry: closed centre,
+/// proportional solenoids on both sides.
+pub fn proportional_spec() -> ValveSpec {
+    let mut spec = ValveSpec::new(
+        fluidcraft_model::Ways::W53,
+        vec![
+            Actuator::Solenoid {
+                label: String::new(),
+            },
+            Actuator::Spring,
+        ],
+        vec![
+            Actuator::Solenoid {
+                label: String::new(),
+            },
+            Actuator::Spring,
+        ],
+    );
+    spec.centre = fluidcraft_model::Centre::Closed;
+    spec
+}
+
+fn active(view: PartView) -> bool {
+    matches!(view, PartView::Open { open: true })
+}
+
+/// A logic block: box, caption, and a lamp-like marker that fills while active.
+fn logic_box(pen: &Pen, a: P, b: P, text: &str, on: bool) {
+    pen.rect(a, b);
+    pen.text(
+        ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+        text,
+        7.5,
+        egui::Align2::CENTER_CENTER,
+        pen.color,
+    );
+    let c = (b.0 - 5.0, a.1 + 5.0);
+    if on {
+        pen.dot(c, 2.5);
+    } else {
+        pen.circle(c, 2.5);
+    }
+}
+
+/// Air preparation elements: variations on a diamond across the flow line.
+fn conditioner(pen: &Pen, element: fluidcraft_model::Conditioning) {
+    use fluidcraft_model::Conditioning as C;
+    pen.line((0.0, 30.0), (0.0, 10.0));
+    pen.line((0.0, -10.0), (0.0, -30.0));
+    pen.polyline(&[
+        (0.0, -10.0),
+        (10.0, 0.0),
+        (0.0, 10.0),
+        (-10.0, 0.0),
+        (0.0, -10.0),
+    ]);
+    let drain = |auto: bool| {
+        pen.line((0.0, 10.0), (0.0, 10.0));
+        pen.thin_line((4.0, 6.0), (12.0, 14.0));
+        pen.triangle((9.0, 14.0), (15.0, 14.0), (12.0, 18.0), false);
+        if auto {
+            pen.circle((8.0, 10.0), 1.8);
+        }
+    };
+    match element {
+        C::Filter => pen.dashed((-10.0, 0.0), (10.0, 0.0)),
+        C::FilterManualDrain => {
+            pen.dashed((-10.0, 0.0), (10.0, 0.0));
+            drain(false);
+        }
+        C::FilterAutoDrain => {
+            pen.dashed((-10.0, 0.0), (10.0, 0.0));
+            drain(true);
+        }
+        C::WaterSeparator => {
+            pen.line((-7.0, 3.0), (7.0, 3.0));
+            drain(false);
+        }
+        C::Lubricator => {
+            pen.line((0.0, -6.0), (0.0, 4.0));
+            pen.line((-3.0, 4.0), (3.0, 4.0));
+        }
+        C::Dryer => {
+            pen.dashed((-10.0, 0.0), (10.0, 0.0));
+            pen.triangle((-2.0, 3.0), (2.0, 3.0), (0.0, 7.0), true);
+        }
+        C::Cooler => {
+            pen.line((-10.0, 0.0), (10.0, 0.0));
+            pen.flow((0.0, 0.0), (0.0, 7.0));
+            pen.flow((0.0, 0.0), (0.0, -7.0));
+        }
     }
 }
 
