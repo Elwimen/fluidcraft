@@ -81,6 +81,16 @@ fn time_until(sim: &mut Simulation, limit: f64, done: impl Fn(&Simulation) -> bo
     f64::INFINITY
 }
 
+/// Run for any time: `advance` alone stops at `MAX_ADVANCE` per call.
+fn run(sim: &mut Simulation, seconds: f64) {
+    let mut left = seconds;
+    while left > 1e-9 {
+        let step = left.min(crate::MAX_ADVANCE);
+        sim.advance(step);
+        left -= step;
+    }
+}
+
 fn click(sim: &mut Simulation, id: ComponentId) {
     sim.set_pressed(id, true, true);
     sim.set_pressed(id, true, false);
@@ -130,7 +140,7 @@ fn lever_with_detent_drives_double_acting_cylinder_both_ways() {
     b.connect(v, 3, c, 0); // 4 -> A
     b.connect(v, 1, c, 1); // 2 -> B
     let mut sim = b.sim();
-    sim.advance(0.3);
+    run(&mut sim, 0.3);
     assert_eq!(position(&sim, c), 0.0, "rest position holds it retracted");
     click(&mut sim, v);
     let out = time_until(&mut sim, 3.0, |s| position(s, c) >= 1.0);
@@ -159,7 +169,7 @@ fn flow_control_slows_the_cylinder() {
             None => b.connect(v, 1, c, 1),
         }
         let mut sim = b.sim();
-        sim.advance(0.3);
+        run(&mut sim, 0.3);
         click(&mut sim, v);
         time_until(&mut sim, 20.0, |s| position(s, c) >= 1.0)
     };
@@ -232,13 +242,13 @@ fn double_pilot_valve_remembers_its_position() {
     b.connect(memory, 3, c, 0);
     b.connect(memory, 1, c, 1);
     let mut sim = b.sim();
-    sim.advance(0.2);
+    run(&mut sim, 0.2);
     sim.set_pressed(button, true, true);
     sim.advance(0.1);
     sim.set_pressed(button, true, false);
     let t = time_until(&mut sim, 3.0, |s| position(s, c) >= 1.0);
     assert!(t.is_finite(), "extends after a short pulse");
-    sim.advance(0.5);
+    run(&mut sim, 0.5);
     assert_eq!(position(&sim, c), 1.0, "stays out with the signal gone");
 }
 
@@ -265,7 +275,7 @@ fn roller_valves_make_the_cylinder_reciprocate() {
     b.connect(memory, 3, c, 0);
     b.connect(memory, 1, c, 1);
     let mut sim = b.sim();
-    sim.advance(0.5);
+    run(&mut sim, 0.5);
     assert_eq!(position(&sim, c), 0.0, "nothing moves until started");
     click(&mut sim, start);
     let mut strokes = 0;
@@ -282,9 +292,9 @@ fn roller_valves_make_the_cylinder_reciprocate() {
     }
     assert!(strokes >= 3, "cycles on its own: {strokes} strokes in 4 s");
     click(&mut sim, start);
-    sim.advance(2.0);
+    run(&mut sim, 2.0);
     let p = position(&sim, c);
-    sim.advance(1.0);
+    run(&mut sim, 1.0);
     assert_eq!(position(&sim, c), p, "stops cycling when switched off");
 }
 
@@ -312,13 +322,13 @@ fn closed_centre_stops_the_cylinder_mid_stroke() {
     b.connect(v, 1, f, 0);
     b.connect(f, 1, c, 1);
     let mut sim = b.sim();
-    sim.advance(0.3);
+    run(&mut sim, 0.3);
     sim.set_pressed(v, true, true);
     time_until(&mut sim, 10.0, |s| position(s, c) > 0.3);
     sim.set_pressed(v, true, false);
-    sim.advance(0.5);
+    run(&mut sim, 0.5);
     let held = position(&sim, c);
-    sim.advance(1.0);
+    run(&mut sim, 1.0);
     assert!(held > 0.2 && held < 0.95, "stopped part-way: {held}");
     assert!((position(&sim, c) - held).abs() < 0.02, "and holds there");
 }
@@ -351,7 +361,7 @@ fn plugged_exhaust_traps_the_air_and_a_throttled_one_slows_the_return() {
         b.connect(v, 1, c, 0);
         let mut sim = b.sim();
         sim.set_pressed(v, true, true);
-        sim.advance(0.5);
+        run(&mut sim, 0.5);
         sim.set_pressed(v, true, false);
         sim.advance(0.02);
         assert!(sim.leak_l_per_min() < 0.1, "{}", sim.leak_l_per_min());
@@ -421,7 +431,7 @@ fn throttle_and_exhaust_fittings_retune_live() {
     b.connect(v, 1, f, 0);
     b.connect(f, 1, c, 1);
     let mut sim = b.sim();
-    sim.advance(0.3);
+    run(&mut sim, 0.3);
     // Nearly close the flow control while the simulation runs: the stroke slows down.
     assert!(sim.retune(f, &ComponentKind::OneWayFlowControl { opening_pct: 3.0 }));
     click(&mut sim, v);
@@ -439,11 +449,11 @@ fn throttle_and_exhaust_fittings_retune_live() {
     plugged.exhausts = vec![Exhaust::Plugged, Exhaust::Plain];
     assert!(sim.retune(v, &ComponentKind::Valve(plugged)));
     click(&mut sim, v);
-    sim.advance(2.0);
+    run(&mut sim, 2.0);
     // The trapped air is compressed by the larger piston face until the forces balance
     // (about 8 bar abs, a quarter of the stroke) and then holds the piston there.
     let held = position(&sim, c);
-    sim.advance(1.0);
+    run(&mut sim, 1.0);
     assert!(held > 0.05 && held < 0.5, "stops part-way: {held}");
     assert!((position(&sim, c) - held).abs() < 0.01, "and stays");
     // Wrong kind or invalid values are refused.
@@ -468,9 +478,9 @@ fn supply_pressure_changes_live_and_valves_can_be_set_while_paused() {
     b.connect(v, 3, c, 0);
     b.connect(v, 1, c, 1);
     let mut sim = b.sim();
-    sim.advance(0.3);
+    run(&mut sim, 0.3);
     assert!(sim.retune(s, &ComponentKind::AirSupply { pressure_bar: 3.0 }));
-    sim.advance(0.3);
+    run(&mut sim, 0.3);
     assert!((gauge(&sim, g) - 3.0).abs() < 0.05, "{}", gauge(&sim, g));
     // No pilot signals: the memory valve stays wherever it is put.
     sim.set_valve_position(v, 1.0);
@@ -492,4 +502,247 @@ fn supply_pressure_changes_live_and_valves_can_be_set_while_paused() {
             three_position: false
         }
     );
+}
+
+fn energized(sim: &Simulation, id: ComponentId) -> bool {
+    match sim.view(id) {
+        PartView::Energized { on } => on,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn relay_contact(label: &str, normally_closed: bool) -> ComponentKind {
+    ComponentKind::Contact {
+        normally_closed,
+        operation: fluidcraft_model::ContactOperation::Relay {
+            label: label.into(),
+        },
+    }
+}
+
+fn pushbutton(normally_closed: bool) -> ComponentKind {
+    ComponentKind::Contact {
+        normally_closed,
+        operation: fluidcraft_model::ContactOperation::PushButton,
+    }
+}
+
+/// Start/stop with a self-holding relay: S1 (NO) starts, S2 (NC) stops, K1 holds itself and
+/// switches the solenoid Y1 of a 5/2 valve.
+#[test]
+fn self_holding_relay_drives_a_solenoid_valve() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let stop = b.add(pushbutton(true));
+    let start = b.add(pushbutton(false));
+    let hold = b.add(relay_contact("K1", false));
+    let k1 = b.add(ComponentKind::RelayCoil {
+        on_delay_s: 0.0,
+        off_delay_s: 0.0,
+    });
+    let power = b.add(relay_contact("K1", false));
+    let y1 = b.add(ComponentKind::SolenoidCoil);
+    let lamp = b.add(ComponentKind::Lamp);
+    // Rung 1: +24 - S2 - (S1 || K1) - K1 coil - 0 V
+    b.connect(plus, 0, stop, 0);
+    b.connect(stop, 1, start, 0);
+    b.connect(stop, 1, hold, 0);
+    b.connect(start, 1, k1, 0);
+    b.connect(hold, 1, k1, 0);
+    b.connect(k1, 1, zero, 0);
+    // Rung 2: +24 - K1 - Y1 - 0 V, with a lamp in parallel
+    b.connect(plus, 0, power, 0);
+    b.connect(power, 1, y1, 0);
+    b.connect(y1, 1, zero, 0);
+    b.connect(power, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    // Air side
+    let s = b.supply();
+    let v = b.valve(ValveSpec::solenoid(Ways::W52, "Y1"));
+    let c = b.add(ComponentKind::double_acting(100.0));
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, c, 0);
+    b.connect(v, 1, c, 1);
+    assert_eq!(b.ed.doc.component(k1).unwrap().label, "K1");
+    assert_eq!(b.ed.doc.component(y1).unwrap().label, "Y1");
+
+    let mut sim = b.sim();
+    run(&mut sim, 0.2);
+    assert!(!energized(&sim, k1) && !energized(&sim, lamp));
+    sim.set_pressed(start, true, true);
+    sim.advance(0.05);
+    sim.set_pressed(start, true, false);
+    sim.advance(0.05);
+    assert!(
+        energized(&sim, k1),
+        "K1 holds itself after the button is released"
+    );
+    assert!(energized(&sim, lamp) && energized(&sim, y1));
+    assert_eq!(
+        sim.terminal_live(PortRef {
+            component: y1,
+            port: 0
+        }),
+        Some(true)
+    );
+    let t = time_until(&mut sim, 3.0, |s| position(s, c) >= 1.0);
+    assert!(
+        t.is_finite(),
+        "Y1 switches the valve and the cylinder extends"
+    );
+    sim.set_pressed(stop, true, true);
+    sim.advance(0.05);
+    sim.set_pressed(stop, true, false);
+    assert!(!energized(&sim, k1), "stop breaks the hold");
+    let t = time_until(&mut sim, 3.0, |s| position(s, c) <= 0.0);
+    assert!(t.is_finite(), "spring return retracts it");
+    assert!(!sim.short_circuit());
+}
+
+#[test]
+fn timer_relay_switches_after_its_delay() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let switch = b.add(ComponentKind::Contact {
+        normally_closed: false,
+        operation: fluidcraft_model::ContactOperation::Latching,
+    });
+    let k1 = b.add(ComponentKind::RelayCoil {
+        on_delay_s: 1.0,
+        off_delay_s: 0.5,
+    });
+    let contact = b.add(relay_contact("K1", false));
+    let lamp = b.add(ComponentKind::Lamp);
+    b.connect(plus, 0, switch, 0);
+    b.connect(switch, 1, k1, 0);
+    b.connect(k1, 1, zero, 0);
+    b.connect(plus, 0, contact, 0);
+    b.connect(contact, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    let mut sim = b.sim();
+    click(&mut sim, switch);
+    run(&mut sim, 0.9);
+    assert!(
+        energized(&sim, k1) && !energized(&sim, lamp),
+        "not before 1 s"
+    );
+    run(&mut sim, 0.2);
+    assert!(energized(&sim, lamp), "on after 1 s");
+    click(&mut sim, switch);
+    run(&mut sim, 0.4);
+    assert!(energized(&sim, lamp), "off delay keeps it on");
+    run(&mut sim, 0.2);
+    assert!(!energized(&sim, lamp));
+}
+
+#[test]
+fn pressure_switch_and_limit_switch_feed_the_control_circuit() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let ps = b.add(ComponentKind::PressureSwitch {
+        normally_closed: false,
+        threshold_bar: 3.0,
+    });
+    let limit = b.add(ComponentKind::Contact {
+        normally_closed: false,
+        operation: fluidcraft_model::ContactOperation::Limit { mark: "A1+".into() },
+    });
+    let h1 = b.add(ComponentKind::Lamp);
+    let h2 = b.add(ComponentKind::Lamp);
+    b.connect(plus, 0, ps, 0);
+    b.connect(ps, 1, h1, 0);
+    b.connect(h1, 1, zero, 0);
+    b.connect(plus, 0, limit, 0);
+    b.connect(limit, 1, h2, 0);
+    b.connect(h2, 1, zero, 0);
+    let s = b.supply();
+    let v = b.valve(ValveSpec::push_button(Ways::W32));
+    let c = b.add(with_marks(
+        ComponentKind::single_acting(50.0),
+        &[("A1+", 50.0)],
+    ));
+    b.connect(s, 0, v, 0);
+    b.connect(v, 1, c, 0);
+    b.connect(v, 1, ps, 2);
+    let mut sim = b.sim();
+    run(&mut sim, 0.2);
+    assert!(!energized(&sim, h1) && !energized(&sim, h2));
+    sim.set_pressed(v, true, true);
+    time_until(&mut sim, 2.0, |s| position(s, c) >= 1.0);
+    run(&mut sim, 0.2);
+    assert!(energized(&sim, h1), "pressure above 3 bar");
+    assert!(energized(&sim, h2), "rod at A1+");
+    sim.set_pressed(v, true, false);
+    run(&mut sim, 1.5);
+    assert!(!energized(&sim, h1) && !energized(&sim, h2));
+}
+
+#[test]
+fn a_short_circuit_switches_everything_off() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let lamp = b.add(ComponentKind::Lamp);
+    let button = b.add(pushbutton(false));
+    b.connect(plus, 0, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    b.connect(plus, 0, button, 0);
+    b.connect(button, 1, zero, 0);
+    let mut sim = b.sim();
+    sim.advance(0.01);
+    assert!(energized(&sim, lamp) && !sim.short_circuit());
+    sim.set_pressed(button, true, true);
+    sim.advance(0.01);
+    assert!(sim.short_circuit());
+    assert!(!energized(&sim, lamp));
+}
+
+#[test]
+fn a_reservoir_behind_a_throttle_delays_the_pressure_rise() {
+    let rise_time = |with_tank: bool| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let t = b.add(ComponentKind::Throttle { opening_pct: 10.0 });
+        let g = b.add(ComponentKind::PressureGauge);
+        b.connect(s, 0, t, 0);
+        if !with_tank {
+            b.connect(t, 1, g, 0);
+        }
+        if with_tank {
+            // Air goes through the tank; a second port left open would vent it.
+            let r = b.add(ComponentKind::Reservoir { volume_l: 0.4 });
+            b.connect(t, 1, r, 0);
+            b.connect(r, 1, g, 0);
+        }
+        let mut sim = b.sim();
+        time_until(&mut sim, 30.0, |s| gauge(s, g) >= 3.0)
+    };
+    let bare = rise_time(false);
+    let tank = rise_time(true);
+    assert!(bare < 0.2, "{bare}");
+    assert!(tank > 0.5 && tank.is_finite(), "{tank}");
+}
+
+#[test]
+fn a_long_thin_tube_delays_and_smooths_a_signal() {
+    let rise_time = |length_m: f64| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let tube = b.add(ComponentKind::Tube {
+            length_m,
+            inner_diameter_mm: 1.0,
+        });
+        let g = b.add(ComponentKind::PressureGauge);
+        b.connect(s, 0, tube, 0);
+        b.connect(tube, 1, g, 0);
+        let mut sim = b.sim();
+        time_until(&mut sim, 30.0, |s| gauge(s, g) >= 5.0)
+    };
+    let short = rise_time(0.5);
+    let long = rise_time(20.0);
+    assert!(short.is_finite() && long.is_finite(), "{short} {long}");
+    assert!(long > 5.0 * short, "short {short} s, long {long} s");
 }

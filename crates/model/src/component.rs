@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::electric::ContactOperation;
 use crate::valve::{MAX_MARK_LABEL, ValveSpec, Ways};
 use crate::{ModelError, Point};
 
@@ -18,6 +19,31 @@ pub enum PortRole {
     Pilot,
     Gauge,
     Junction,
+    /// Electrical terminal (24 V control circuit).
+    Electric,
+}
+
+/// Which kind of line a port takes. Junctions take either, but one line network never
+/// mixes air and electricity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Domain {
+    Pneumatic,
+    Electric,
+    Any,
+}
+
+impl PortRole {
+    pub fn domain(self) -> Domain {
+        match self {
+            PortRole::Electric => Domain::Electric,
+            PortRole::Junction => Domain::Any,
+            PortRole::Supply
+            | PortRole::Working
+            | PortRole::Exhaust
+            | PortRole::Pilot
+            | PortRole::Gauge => Domain::Pneumatic,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,6 +125,43 @@ pub enum ComponentKind {
     TwoPressureValve,
     PressureGauge,
     Junction,
+    /// Air reservoir (tank): a volume with two ports.
+    Reservoir {
+        volume_l: f64,
+    },
+    /// A long or capillary line: distributed resistance and volume.
+    Tube {
+        length_m: f64,
+        inner_diameter_mm: f64,
+    },
+    /// +24 V rail of the control circuit.
+    ElectricSupply,
+    /// 0 V rail of the control circuit.
+    ElectricGround,
+    /// A switch contact; what operates it is in `operation`.
+    Contact {
+        #[serde(default)]
+        normally_closed: bool,
+        operation: ContactOperation,
+    },
+    /// Pressure switch: closes (or opens) a contact above `threshold_bar` at its air port.
+    PressureSwitch {
+        #[serde(default)]
+        normally_closed: bool,
+        threshold_bar: f64,
+    },
+    /// Relay coil; its contacts refer to the component label (K1 …). With delays it is a
+    /// timer relay.
+    RelayCoil {
+        #[serde(default)]
+        on_delay_s: f64,
+        #[serde(default)]
+        off_delay_s: f64,
+    },
+    /// Valve solenoid coil; valve actuators refer to its component label (Y1 …).
+    SolenoidCoil,
+    /// Indicator lamp.
+    Lamp,
 }
 
 /// One entry in the component library palette.
@@ -172,6 +235,16 @@ impl ComponentKind {
             valve("5/2-way, pilot", ValveSpec::pilot(Ways::W52)),
             valve("5/2-way, double pilot", ValveSpec::double_pilot(Ways::W52)),
             valve("5/3-way, levers, closed centre", centred),
+            valve("3/2-way, solenoid", ValveSpec::solenoid(Ways::W32, "Y1")),
+            valve("5/2-way, solenoid", ValveSpec::solenoid(Ways::W52, "Y1")),
+            valve(
+                "5/2-way, double solenoid",
+                ValveSpec::new(
+                    Ways::W52,
+                    vec![crate::valve::Actuator::Solenoid { label: "Y1".into() }],
+                    vec![crate::valve::Actuator::Solenoid { label: "Y2".into() }],
+                ),
+            ),
             e(
                 "Actuators",
                 "Single-acting cylinder",
@@ -203,8 +276,99 @@ impl ComponentKind {
                 "Two-pressure valve (AND)",
                 ComponentKind::TwoPressureValve,
             ),
+            e(
+                "Supply",
+                "Air reservoir",
+                ComponentKind::Reservoir { volume_l: 0.4 },
+            ),
             e("Measuring", "Pressure gauge", ComponentKind::PressureGauge),
             e("Lines", "Junction", ComponentKind::Junction),
+            e(
+                "Lines",
+                "Tube (long / capillary)",
+                ComponentKind::Tube {
+                    length_m: 5.0,
+                    inner_diameter_mm: 2.0,
+                },
+            ),
+            e("Electrical", "+24 V", ComponentKind::ElectricSupply),
+            e("Electrical", "0 V", ComponentKind::ElectricGround),
+            e(
+                "Electrical",
+                "Pushbutton (NO)",
+                ComponentKind::Contact {
+                    normally_closed: false,
+                    operation: ContactOperation::PushButton,
+                },
+            ),
+            e(
+                "Electrical",
+                "Pushbutton (NC)",
+                ComponentKind::Contact {
+                    normally_closed: true,
+                    operation: ContactOperation::PushButton,
+                },
+            ),
+            e(
+                "Electrical",
+                "Latching switch",
+                ComponentKind::Contact {
+                    normally_closed: false,
+                    operation: ContactOperation::Latching,
+                },
+            ),
+            e(
+                "Electrical",
+                "Relay",
+                ComponentKind::RelayCoil {
+                    on_delay_s: 0.0,
+                    off_delay_s: 0.0,
+                },
+            ),
+            e(
+                "Electrical",
+                "Relay contact (NO)",
+                ComponentKind::Contact {
+                    normally_closed: false,
+                    operation: ContactOperation::Relay { label: "K1".into() },
+                },
+            ),
+            e(
+                "Electrical",
+                "Relay contact (NC)",
+                ComponentKind::Contact {
+                    normally_closed: true,
+                    operation: ContactOperation::Relay { label: "K1".into() },
+                },
+            ),
+            e(
+                "Electrical",
+                "Timer relay (on delay)",
+                ComponentKind::RelayCoil {
+                    on_delay_s: 1.0,
+                    off_delay_s: 0.0,
+                },
+            ),
+            e(
+                "Electrical",
+                "Limit switch",
+                ComponentKind::Contact {
+                    normally_closed: false,
+                    operation: ContactOperation::Limit {
+                        mark: String::new(),
+                    },
+                },
+            ),
+            e(
+                "Electrical",
+                "Pressure switch",
+                ComponentKind::PressureSwitch {
+                    normally_closed: false,
+                    threshold_bar: 4.0,
+                },
+            ),
+            e("Electrical", "Valve solenoid", ComponentKind::SolenoidCoil),
+            e("Electrical", "Indicator lamp", ComponentKind::Lamp),
         ]
     }
 
@@ -221,6 +385,24 @@ impl ComponentKind {
             ComponentKind::TwoPressureValve => "Two-pressure valve",
             ComponentKind::PressureGauge => "Pressure gauge",
             ComponentKind::Junction => "Junction",
+            ComponentKind::Reservoir { .. } => "Air reservoir",
+            ComponentKind::Tube { .. } => "Tube",
+            ComponentKind::ElectricSupply => "+24 V",
+            ComponentKind::ElectricGround => "0 V",
+            ComponentKind::Contact { operation, .. } => operation.label(),
+            ComponentKind::PressureSwitch { .. } => "Pressure switch",
+            ComponentKind::RelayCoil {
+                on_delay_s,
+                off_delay_s,
+            } => {
+                if *on_delay_s > 0.0 || *off_delay_s > 0.0 {
+                    "Timer relay"
+                } else {
+                    "Relay"
+                }
+            }
+            ComponentKind::SolenoidCoil => "Valve solenoid",
+            ComponentKind::Lamp => "Indicator lamp",
         }
     }
 
@@ -237,8 +419,31 @@ impl ComponentKind {
             ComponentKind::SingleActingCylinder { .. }
             | ComponentKind::DoubleActingCylinder { .. } => "A",
             ComponentKind::PressureGauge => "G",
-            ComponentKind::Junction => "",
+            ComponentKind::Junction
+            | ComponentKind::Tube { .. }
+            | ComponentKind::ElectricSupply
+            | ComponentKind::ElectricGround => "",
+            ComponentKind::Reservoir { .. } => "Z",
+            ComponentKind::Contact { .. } => "S",
+            ComponentKind::PressureSwitch { .. } => "B",
+            ComponentKind::RelayCoil { .. } => "K",
+            ComponentKind::SolenoidCoil => "Y",
+            ComponentKind::Lamp => "H",
         }
+    }
+
+    /// Whether this is part of the electrical control circuit.
+    pub fn is_electrical(&self) -> bool {
+        matches!(
+            self,
+            ComponentKind::ElectricSupply
+                | ComponentKind::ElectricGround
+                | ComponentKind::Contact { .. }
+                | ComponentKind::PressureSwitch { .. }
+                | ComponentKind::RelayCoil { .. }
+                | ComponentKind::SolenoidCoil
+                | ComponentKind::Lamp
+        )
     }
 
     /// Stroke and marks of a cylinder.
@@ -256,7 +461,7 @@ impl ComponentKind {
 
     /// Port layout before rotation. Indices are stable: lines refer to ports by index.
     pub fn ports(&self) -> Vec<PortDef> {
-        use PortRole::{Gauge, Junction, Pilot, Supply, Working};
+        use PortRole::{Electric, Gauge, Junction, Pilot, Supply, Working};
         match self {
             ComponentKind::AirSupply { .. } => vec![port("1", 0.0, -20.0, Supply)],
             ComponentKind::Valve(v) => v.ports(),
@@ -280,6 +485,41 @@ impl ComponentKind {
             ],
             ComponentKind::PressureGauge => vec![port("", 0.0, 20.0, Gauge)],
             ComponentKind::Junction => vec![port("", 0.0, 0.0, Junction)],
+            ComponentKind::Reservoir { .. } => vec![
+                port("1", 0.0, 20.0, Working),
+                port("2", 0.0, -20.0, Working),
+            ],
+            ComponentKind::Tube { .. } => vec![
+                port("1", 0.0, 30.0, Working),
+                port("2", 0.0, -30.0, Working),
+            ],
+            ComponentKind::ElectricSupply => vec![port("+", 0.0, 10.0, Electric)],
+            ComponentKind::ElectricGround => vec![port("0V", 0.0, -10.0, Electric)],
+            ComponentKind::Contact {
+                normally_closed, ..
+            }
+            | ComponentKind::PressureSwitch {
+                normally_closed, ..
+            } => {
+                let (a, b) = if *normally_closed {
+                    ("11", "12")
+                } else {
+                    ("13", "14")
+                };
+                let mut v = vec![port(a, 0.0, -20.0, Electric), port(b, 0.0, 20.0, Electric)];
+                if matches!(self, ComponentKind::PressureSwitch { .. }) {
+                    v.push(port("P", -40.0, 0.0, Gauge));
+                }
+                v
+            }
+            ComponentKind::RelayCoil { .. } | ComponentKind::SolenoidCoil => vec![
+                port("A1", 0.0, -20.0, Electric),
+                port("A2", 0.0, 20.0, Electric),
+            ],
+            ComponentKind::Lamp => vec![
+                port("X1", 0.0, -20.0, Electric),
+                port("X2", 0.0, 20.0, Electric),
+            ],
         }
     }
 
@@ -316,11 +556,34 @@ impl ComponentKind {
             | ComponentKind::Throttle { opening_pct } => {
                 range("opening_pct", *opening_pct, 0.0, 100.0)
             }
+            ComponentKind::Reservoir { volume_l } => range("volume_l", *volume_l, 0.001, 10_000.0),
+            ComponentKind::Tube {
+                length_m,
+                inner_diameter_mm,
+            } => {
+                range("length_m", *length_m, 0.01, 1000.0)?;
+                range("inner_diameter_mm", *inner_diameter_mm, 0.1, 100.0)
+            }
+            ComponentKind::Contact { operation, .. } => operation.validate(),
+            ComponentKind::PressureSwitch { threshold_bar, .. } => {
+                range("threshold_bar", *threshold_bar, 0.05, 16.0)
+            }
+            ComponentKind::RelayCoil {
+                on_delay_s,
+                off_delay_s,
+            } => {
+                range("on_delay_s", *on_delay_s, 0.0, 3600.0)?;
+                range("off_delay_s", *off_delay_s, 0.0, 3600.0)
+            }
             ComponentKind::CheckValve
             | ComponentKind::ShuttleValve
             | ComponentKind::TwoPressureValve
             | ComponentKind::PressureGauge
-            | ComponentKind::Junction => Ok(()),
+            | ComponentKind::Junction
+            | ComponentKind::ElectricSupply
+            | ComponentKind::ElectricGround
+            | ComponentKind::SolenoidCoil
+            | ComponentKind::Lamp => Ok(()),
         }
     }
 }

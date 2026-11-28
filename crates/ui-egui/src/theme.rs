@@ -18,6 +18,12 @@ pub struct Theme {
     pub text_dim: Color32,
     pub warn: Color32,
     pub ghost: Color32,
+    /// Electrical wire, dead / at +24 V.
+    pub wire_idle: Color32,
+    pub wire_live: Color32,
+    /// Fill of an energized coil and of a lit lamp.
+    pub energized: Color32,
+    pub lamp_on: Color32,
 }
 
 impl Theme {
@@ -38,6 +44,10 @@ impl Theme {
                 text_dim: Color32::from_rgb(0x8a, 0x93, 0x9e),
                 warn: Color32::from_rgb(0xf0, 0x8a, 0x4b),
                 ghost: Color32::from_rgba_unmultiplied(0xd8, 0xdc, 0xe2, 0x70),
+                wire_idle: Color32::from_rgb(0x8c, 0x84, 0x7a),
+                wire_live: Color32::from_rgb(0xf0, 0x55, 0x4a),
+                energized: Color32::from_rgba_unmultiplied(0xf0, 0x55, 0x4a, 0x60),
+                lamp_on: Color32::from_rgb(0xff, 0xd2, 0x4d),
             }
         } else {
             Self {
@@ -55,6 +65,10 @@ impl Theme {
                 text_dim: Color32::from_rgb(0x6b, 0x74, 0x80),
                 warn: Color32::from_rgb(0xb3, 0x4d, 0x00),
                 ghost: Color32::from_rgba_unmultiplied(0x1e, 0x23, 0x2a, 0x60),
+                wire_idle: Color32::from_rgb(0x8a, 0x7d, 0x6e),
+                wire_live: Color32::from_rgb(0xd0, 0x2b, 0x1f),
+                energized: Color32::from_rgba_unmultiplied(0xd0, 0x2b, 0x1f, 0x50),
+                lamp_on: Color32::from_rgb(0xf5, 0xb8, 0x00),
             }
         }
     }

@@ -5,7 +5,9 @@
 
 use egui::{Color32, Painter, Pos2, Shape, Stroke, pos2, vec2};
 use fluidcraft_model::valve::SLOT;
-use fluidcraft_model::{Actuator, ComponentKind, Exhaust, Mark, Point, PortRole, ValveSpec};
+use fluidcraft_model::{
+    Actuator, ComponentKind, ContactOperation, Exhaust, Mark, Point, PortRole, ValveSpec,
+};
 use fluidcraft_sim::PartView;
 
 /// Maps local symbol coordinates to the screen.
@@ -17,12 +19,15 @@ pub struct Pen<'a> {
     pub color: Color32,
     /// Draw value captions (supply pressure, gauge reading). Off in library previews.
     pub captions: bool,
+    /// Fills for energized coils and lit lamps.
+    pub energized: Color32,
+    pub lamp_on: Color32,
 }
 
 type P = (f32, f32);
 
 impl Pen<'_> {
-    fn s(&self, p: P) -> Pos2 {
+    pub fn s(&self, p: P) -> Pos2 {
         let r = Point::new(p.0, p.1).rotated(self.rotation);
         self.origin + vec2(r.x, r.y) * self.zoom
     }
@@ -179,6 +184,16 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
         }
         ComponentKind::PressureGauge => b(-12.0, -12.0, 12.0, 20.0),
         ComponentKind::Junction => b(-5.0, -5.0, 5.0, 5.0),
+        ComponentKind::Reservoir { .. } => b(-21.0, -20.0, 21.0, 20.0),
+        ComponentKind::Tube { .. } => b(-8.0, -30.0, 8.0, 30.0),
+        ComponentKind::ElectricSupply | ComponentKind::ElectricGround => {
+            b(-14.0, -10.0, 14.0, 10.0)
+        }
+        ComponentKind::Contact { .. } => b(-20.0, -20.0, 8.0, 20.0),
+        ComponentKind::PressureSwitch { .. } => b(-40.0, -20.0, 8.0, 20.0),
+        ComponentKind::RelayCoil { .. } | ComponentKind::SolenoidCoil | ComponentKind::Lamp => {
+            b(-10.0, -20.0, 10.0, 20.0)
+        }
     }
 }
 
@@ -252,7 +267,216 @@ pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]
             }
         }
         ComponentKind::Junction => pen.dot((0.0, 0.0), 2.6),
+        ComponentKind::Reservoir { volume_l } => {
+            pen.line((-12.0, -8.0), (12.0, -8.0));
+            pen.line((-12.0, 8.0), (12.0, 8.0));
+            pen.arc((-12.0, 0.0), 8.0, 90.0, 270.0);
+            pen.arc((12.0, 0.0), 8.0, -90.0, 90.0);
+            pen.line((0.0, 8.0), (0.0, 20.0));
+            pen.line((0.0, -8.0), (0.0, -20.0));
+            if pen.captions {
+                pen.text(
+                    (22.0, 0.0),
+                    &format!("{volume_l} l"),
+                    7.5,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::Tube {
+            length_m,
+            inner_diameter_mm,
+        } => {
+            pen.line((0.0, 30.0), (0.0, 18.0));
+            pen.line((0.0, -18.0), (0.0, -30.0));
+            pen.rect((-2.5, -18.0), (2.5, 18.0));
+            pen.thin_line((0.0, -14.0), (0.0, 14.0));
+            if pen.captions {
+                pen.text(
+                    (6.0, 0.0),
+                    &format!("{length_m} m  Ø{inner_diameter_mm}"),
+                    7.0,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::ElectricSupply => {
+            pen.line((-12.0, 0.0), (12.0, 0.0));
+            pen.line((0.0, 0.0), (0.0, 10.0));
+            pen.text(
+                (0.0, -2.0),
+                "+24 V",
+                7.5,
+                egui::Align2::CENTER_BOTTOM,
+                pen.color,
+            );
+        }
+        ComponentKind::ElectricGround => {
+            pen.line((-12.0, 0.0), (12.0, 0.0));
+            pen.line((0.0, 0.0), (0.0, -10.0));
+            pen.text((0.0, 2.0), "0 V", 7.5, egui::Align2::CENTER_TOP, pen.color);
+        }
+        ComponentKind::Contact {
+            normally_closed,
+            operation,
+        } => {
+            let closed = contact_closed(view, *normally_closed);
+            contact(pen, *normally_closed, closed);
+            contact_operator(pen, operation);
+        }
+        ComponentKind::PressureSwitch {
+            normally_closed,
+            threshold_bar,
+        } => {
+            let closed = contact_closed(view, *normally_closed);
+            contact(pen, *normally_closed, closed);
+            pen.dashed((-4.0, 0.0), (-24.0, 0.0));
+            pen.rect((-34.0, -6.0), (-24.0, 6.0));
+            pen.text(
+                (-29.0, 0.0),
+                "p",
+                7.0,
+                egui::Align2::CENTER_CENTER,
+                pen.color,
+            );
+            pen.line((-34.0, 0.0), (-40.0, 0.0));
+            if pen.captions {
+                pen.text(
+                    (-29.0, -8.0),
+                    &format!("{threshold_bar} bar"),
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::RelayCoil {
+            on_delay_s,
+            off_delay_s,
+        } => {
+            coil(pen, energized(view));
+            if *on_delay_s > 0.0 || *off_delay_s > 0.0 {
+                // Timer relay: a second, half-filled box on the side.
+                pen.rect((-16.0, -7.0), (-9.0, 7.0));
+                pen.filled_rect((-16.0, 0.0), (-9.0, 7.0));
+                if pen.captions {
+                    let text = match (*on_delay_s > 0.0, *off_delay_s > 0.0) {
+                        (true, false) => format!("on {on_delay_s} s"),
+                        (false, true) => format!("off {off_delay_s} s"),
+                        _ => format!("{on_delay_s}/{off_delay_s} s"),
+                    };
+                    pen.text(
+                        (12.0, 0.0),
+                        &text,
+                        6.5,
+                        egui::Align2::LEFT_CENTER,
+                        pen.color,
+                    );
+                }
+            }
+        }
+        ComponentKind::SolenoidCoil => {
+            coil(pen, energized(view));
+            pen.line((-9.0, 7.0), (9.0, -7.0));
+        }
+        ComponentKind::Lamp => {
+            if energized(view) {
+                pen.painter
+                    .circle_filled(pen.s((0.0, 0.0)), 7.0 * pen.zoom, pen.lamp_on);
+            }
+            pen.circle((0.0, 0.0), 7.0);
+            pen.line((-5.0, -5.0), (5.0, 5.0));
+            pen.line((-5.0, 5.0), (5.0, -5.0));
+            pen.line((0.0, -7.0), (0.0, -20.0));
+            pen.line((0.0, 7.0), (0.0, 20.0));
+        }
     }
+}
+
+fn energized(view: PartView) -> bool {
+    matches!(view, PartView::Energized { on: true })
+}
+
+fn contact_closed(view: PartView, normally_closed: bool) -> bool {
+    match view {
+        PartView::Contact { closed } => closed,
+        _ => normally_closed,
+    }
+}
+
+/// A contact between terminals at (0, -20) and (0, 20), pivoting at (0, 8).
+fn contact(pen: &Pen, normally_closed: bool, closed: bool) {
+    pen.line((0.0, -20.0), (0.0, -8.0));
+    pen.line((0.0, 8.0), (0.0, 20.0));
+    if normally_closed {
+        // The blade rests against a hook on the far terminal.
+        pen.line((0.0, -8.0), (5.0, -8.0));
+        let tip = if closed { (5.0, -8.0) } else { (-7.0, -6.0) };
+        pen.line((0.0, 8.0), tip);
+    } else {
+        let tip = if closed { (0.0, -8.0) } else { (-7.0, -6.0) };
+        pen.line((0.0, 8.0), tip);
+    }
+}
+
+/// What operates a contact, drawn to its left.
+fn contact_operator(pen: &Pen, op: &ContactOperation) {
+    match op {
+        ContactOperation::PushButton | ContactOperation::Latching => {
+            pen.dashed((-4.0, 0.0), (-13.0, 0.0));
+            pen.line((-13.0, -4.0), (-13.0, 4.0));
+            pen.arc((-13.0, 0.0), 4.0, 90.0, 270.0);
+            if matches!(op, ContactOperation::Latching) {
+                pen.polyline(&[
+                    (-12.0, -7.0),
+                    (-10.0, -9.0),
+                    (-8.0, -7.0),
+                    (-6.0, -9.0),
+                    (-4.0, -7.0),
+                ]);
+            }
+        }
+        ContactOperation::Relay { label } => {
+            if pen.captions {
+                pen.text(
+                    (-5.0, 0.0),
+                    label,
+                    7.0,
+                    egui::Align2::RIGHT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ContactOperation::Limit { mark } => {
+            pen.dashed((-4.0, 0.0), (-12.0, 0.0));
+            pen.circle((-15.0, 0.0), 3.0);
+            if pen.captions && !mark.is_empty() {
+                pen.text(
+                    (-15.0, -4.0),
+                    mark,
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
+    }
+}
+
+/// Coil box between terminals at (0, -20) and (0, 20).
+fn coil(pen: &Pen, on: bool) {
+    if on {
+        pen.painter.rect_filled(
+            egui::Rect::from_two_pos(pen.s((-9.0, -7.0)), pen.s((9.0, 7.0))),
+            0.0,
+            pen.energized,
+        );
+    }
+    pen.rect((-9.0, -7.0), (9.0, 7.0));
+    pen.line((0.0, -20.0), (0.0, -7.0));
+    pen.line((0.0, 7.0), (0.0, 20.0));
 }
 
 fn spool(view: PartView) -> f32 {
@@ -309,6 +533,20 @@ fn actuator(pen: &Pen, a: &Actuator, inner: f32, dir: f32, port_x: f32) {
             pen.dashed((outer, 0.0), (port_x, 0.0));
         }
         Actuator::Spring => pen.spring(inner, x(SLOT), 4.0),
+        Actuator::Solenoid { label } => {
+            let outer = x(8.0);
+            pen.rect((inner.min(outer), -4.0), (inner.max(outer), 4.0));
+            pen.line((inner.min(outer), 4.0), (inner.max(outer), -4.0));
+            if pen.captions && !label.is_empty() {
+                pen.text(
+                    (x(4.0), -5.0),
+                    label,
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
     }
 }
 
@@ -516,6 +754,8 @@ pub fn preview(painter: &Painter, rect: egui::Rect, kind: &ComponentKind, color:
         zoom,
         color,
         captions: false,
+        energized: Color32::TRANSPARENT,
+        lamp_on: Color32::TRANSPARENT,
     };
     let open: Vec<bool> = kind.ports().iter().map(|_| true).collect();
     draw(&pen, kind, PartView::None, &open);

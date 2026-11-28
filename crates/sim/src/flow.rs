@@ -41,18 +41,30 @@ pub(crate) fn edge_flow(e: &Edge, na: &Node, nb: &Node, dt: f64) -> f64 {
     if e.c <= 0.0 {
         return 0.0;
     }
-    let (q, dp) = match e.check {
-        Some(crack) => {
-            let pa = na.p - crack;
-            (mass_flow(e.c, e.b_crit, pa, nb.p), (pa - nb.p).max(0.0))
-        }
-        None => {
-            if na.p >= nb.p {
-                (mass_flow(e.c, e.b_crit, na.p, nb.p), na.p - nb.p)
+    let (q, dp) = match (e.laminar, e.check) {
+        (Some(k), _) => {
+            let q = k * (na.p * na.p - nb.p * nb.p);
+            // A short or wide tube passes no more than its bore would as an orifice.
+            let cap = if q >= 0.0 {
+                mass_flow(e.c, e.b_crit, na.p, nb.p)
             } else {
-                (-mass_flow(e.c, e.b_crit, nb.p, na.p), na.p - nb.p)
-            }
+                mass_flow(e.c, e.b_crit, nb.p, na.p)
+            };
+            (q.clamp(-cap, cap), na.p - nb.p)
         }
+        (None, check) => match check {
+            Some(crack) => {
+                let pa = na.p - crack;
+                (mass_flow(e.c, e.b_crit, pa, nb.p), (pa - nb.p).max(0.0))
+            }
+            None => {
+                if na.p >= nb.p {
+                    (mass_flow(e.c, e.b_crit, na.p, nb.p), na.p - nb.p)
+                } else {
+                    (-mass_flow(e.c, e.b_crit, nb.p, na.p), na.p - nb.p)
+                }
+            }
+        },
     };
     let inv = |n: &Node| if n.fixed { 0.0 } else { 1.0 / n.v };
     let k = R_AIR * T_AIR * (inv(na) + inv(nb));

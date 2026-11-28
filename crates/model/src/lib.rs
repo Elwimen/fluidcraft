@@ -13,12 +13,14 @@
 pub mod command;
 pub mod component;
 pub mod document;
+pub mod electric;
 pub mod geom;
 pub mod valve;
 
 pub use command::{Clip, Command, Editor};
-pub use component::{ComponentKind, LibraryEntry, Mark, PortDef, PortRole};
+pub use component::{ComponentKind, Domain, LibraryEntry, Mark, PortDef, PortRole};
 pub use document::{Component, ComponentId, Document, Line, LineId, PortRef};
+pub use electric::ContactOperation;
 pub use geom::Point;
 pub use valve::{Actuator, Centre, Exhaust, ValveSpec, Ways};
 
@@ -35,6 +37,8 @@ pub enum ModelError {
     SelfConnection,
     #[error("these two ports are already connected")]
     DuplicateLine,
+    #[error("a line cannot join air ports and electrical terminals")]
+    MixedDomains,
     #[error("invalid value for {field}: {reason}")]
     InvalidValue { field: &'static str, reason: String },
     #[error("circuit too large: {0}")]

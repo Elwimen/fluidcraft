@@ -21,15 +21,18 @@
 )]
 #![forbid(unsafe_code)]
 
+mod electric;
 mod flow;
 mod parts;
 
 use std::collections::HashMap;
 
-use fluidcraft_model::{ComponentId, Document, PortRef};
+use fluidcraft_model::{ComponentId, Document, Domain, PortRef};
 
+use electric::Electric;
+pub use electric::ElectricView;
 pub use flow::mass_flow;
-use parts::{Marks, Part};
+use parts::{Labels, Part, Signals};
 
 /// Atmospheric pressure, Pa.
 pub const P_ATM: f64 = 101_325.0;
@@ -90,6 +93,9 @@ pub(crate) struct Edge {
     pub check: Option<f64>,
     /// Flow to atmosphere here is a valve exhausting as designed, not a leak.
     pub vents: bool,
+    /// Laminar tube flow `q = k (p_a² - p_b²)` (kg/s with pressures in Pa), limited by
+    /// `c` acting as the bore's orifice conductance.
+    pub laminar: Option<f64>,
 }
 
 impl Edge {
@@ -101,6 +107,7 @@ impl Edge {
             b_crit: 0.3,
             check: None,
             vents: false,
+            laminar: None,
         }
     }
 }
@@ -116,6 +123,11 @@ pub struct Simulation {
     leak: f64,
     /// Per mark id: is some cylinder rod at that mark this step.
     marks_active: Vec<bool>,
+    /// Per solenoid label: energized this step.
+    coils: Vec<bool>,
+    electric: Electric,
+    /// Electrical terminal → electrical net.
+    elec_net: HashMap<PortRef, usize>,
     history: History,
     next_sample: f64,
 }
@@ -179,6 +191,14 @@ pub enum PartView {
     Gauge {
         bar: f64,
     },
+    /// Electrical contact: conducting or not.
+    Contact {
+        closed: bool,
+    },
+    /// Relay coil, valve solenoid or lamp: energized or not.
+    Energized {
+        on: bool,
+    },
     None,
 }
 
@@ -193,11 +213,14 @@ impl Simulation {
             time: 0.0,
             leak: 0.0,
             marks_active: Vec::new(),
+            coils: Vec::new(),
+            electric: Electric::default(),
+            elec_net: HashMap::new(),
             history: History::default(),
             next_sample: 0.0,
         };
-        sim.build_nets(doc);
-        let mut marks = Marks::default();
+        let elec_nets = sim.build_nets(doc);
+        let mut labels = Labels::default();
         for c in &doc.components {
             let ports: Vec<usize> = (0..c.port_count())
                 .map(|i| {
@@ -207,7 +230,7 @@ impl Simulation {
                     })
                 })
                 .collect();
-            let part = Part::build(&c.kind, &ports, &mut sim.nodes, &mut sim.edges, &mut marks);
+            let part = Part::build(&c.kind, &ports, &mut sim.nodes, &mut sim.edges, &mut labels);
             let kind = match part.view(&sim.nodes) {
                 PartView::Cylinder { .. } => Some(TraceKind::Cylinder),
                 PartView::Valve { three_position, .. } => Some(TraceKind::Valve { three_position }),
@@ -222,7 +245,19 @@ impl Simulation {
             }
             sim.parts.push((c.id, part));
         }
-        sim.marks_active = vec![false; marks.len()];
+        let electrical: Vec<_> = doc
+            .components
+            .iter()
+            .filter(|c| c.kind.is_electrical())
+            .map(|c| (c.id, &c.kind, c.label.clone()))
+            .collect();
+        let port_node = sim.port_node.clone();
+        let node_of = |p: PortRef| port_node.get(&p).copied().unwrap_or(ATM);
+        sim.electric =
+            Electric::build(&electrical, elec_nets, &sim.elec_net, &node_of, &mut labels);
+        sim.electric.finish(&labels);
+        sim.marks_active = vec![false; labels.marks.len()];
+        sim.coils = vec![false; labels.coils.len()];
         sim.record();
         sim
     }
@@ -252,12 +287,15 @@ impl Simulation {
         self.next_sample = self.time + SAMPLE_INTERVAL;
     }
 
-    /// Group connected ports into nodes with a union-find over line endpoints.
-    fn build_nets(&mut self, doc: &Document) {
+    /// Group connected ports into nodes with a union-find over line endpoints. Networks with
+    /// electrical terminals become electrical nets instead; returns how many there are.
+    fn build_nets(&mut self, doc: &Document) -> usize {
         let mut index: HashMap<PortRef, usize> = HashMap::new();
         let mut all: Vec<PortRef> = Vec::new();
+        let mut electric: Vec<bool> = Vec::new();
         for c in &doc.components {
-            for i in 0..c.port_count() {
+            for (i, def) in c.kind.ports().iter().enumerate() {
+                electric.push(def.role.domain() == Domain::Electric);
                 let p = PortRef {
                     component: c.id,
                     port: i,
@@ -285,11 +323,24 @@ impl Simulation {
         }
         let mut root_node: HashMap<usize, usize> = HashMap::new();
         let mut root_lines: HashMap<usize, usize> = HashMap::new();
+        let mut root_electric: HashMap<usize, bool> = HashMap::new();
         for (i, n) in lines_at.iter().enumerate() {
-            *root_lines.entry(find(&mut parent, i)).or_default() += n;
+            let root = find(&mut parent, i);
+            *root_lines.entry(root).or_default() += n;
+            if electric.get(i).copied().unwrap_or(false) {
+                root_electric.insert(root, true);
+            }
         }
+        let mut elec_root: HashMap<usize, usize> = HashMap::new();
         for (i, p) in all.iter().enumerate() {
             let root = find(&mut parent, i);
+            if root_electric.get(&root).copied().unwrap_or(false) {
+                // Every terminal gets a net, wired or not, so open terminals stay dead.
+                let n = elec_root.len();
+                let net = *elec_root.entry(root).or_insert(n);
+                self.elec_net.insert(*p, net);
+                continue;
+            }
             let lines = root_lines.get(&root).copied().unwrap_or(0);
             if lines == 0 {
                 // An unconnected port is open to atmosphere.
@@ -305,6 +356,7 @@ impl Simulation {
             });
             self.port_node.insert(*p, node);
         }
+        elec_root.len()
     }
 
     fn node_of(&self, p: PortRef) -> usize {
@@ -327,12 +379,28 @@ impl Simulation {
         self.nodes.get(n).map_or(0.0, |n| (n.p - P_ATM) / 1.0e5)
     }
 
+    /// For an electrical terminal: whether its wire is at +24 V. `None` for air ports.
+    pub fn terminal_live(&self, p: PortRef) -> Option<bool> {
+        self.elec_net.get(&p).map(|n| self.electric.net_live(*n))
+    }
+
+    /// The control circuit connects +24 V straight to 0 V somewhere: everything is off.
+    pub fn short_circuit(&self) -> bool {
+        self.electric.short_circuit()
+    }
+
     /// Whether the port's tubing is open to atmosphere (no line attached).
     pub fn port_is_open(&self, p: PortRef) -> bool {
         self.node_of(p) == ATM
     }
 
     pub fn view(&self, id: ComponentId) -> PartView {
+        if let Some(v) = self.electric.view(id) {
+            return match v {
+                ElectricView::Contact { closed } => PartView::Contact { closed },
+                ElectricView::Load { energized } => PartView::Energized { on: energized },
+            };
+        }
         self.parts
             .iter()
             .find(|(cid, _)| *cid == id)
@@ -342,6 +410,10 @@ impl Simulation {
     /// Press or release the manual actuator on the `left` or right side of a valve. With a
     /// detent a press latches that side (and releases the other); otherwise it acts while held.
     pub fn set_pressed(&mut self, id: ComponentId, left: bool, pressed: bool) {
+        if self.electric.is_manual(id) {
+            self.electric.set_pressed(id, pressed);
+            return;
+        }
         if let Some((_, part)) = self.parts.iter_mut().find(|(cid, _)| *cid == id) {
             part.set_pressed(left, pressed);
         }
@@ -349,6 +421,9 @@ impl Simulation {
 
     /// Which sides of a component have manual actuators: (left, right).
     pub fn manual_sides(&self, id: ComponentId) -> (bool, bool) {
+        if self.electric.is_manual(id) {
+            return (true, false);
+        }
         self.parts
             .iter()
             .find(|(cid, _)| *cid == id)
@@ -362,6 +437,9 @@ impl Simulation {
     pub fn retune(&mut self, id: ComponentId, kind: &fluidcraft_model::ComponentKind) -> bool {
         if kind.validate().is_err() {
             return false;
+        }
+        if kind.is_electrical() {
+            return self.electric.retune(id, kind);
         }
         match self.parts.iter_mut().find(|(cid, _)| *cid == id) {
             Some((_, part)) => part.retune(kind, &mut self.nodes, &mut self.edges),
@@ -398,8 +476,16 @@ impl Simulation {
         for (_, part) in &self.parts {
             part.mark_activity(&mut self.marks_active);
         }
+        if !self.electric.is_empty() {
+            self.electric
+                .step(dt, &self.nodes, &self.marks_active, &mut self.coils);
+        }
+        let sig = Signals {
+            marks: &self.marks_active,
+            coils: &self.coils,
+        };
         for (_, part) in &mut self.parts {
-            part.update_edges(dt, &self.nodes, &self.marks_active, &mut self.edges);
+            part.update_edges(dt, &self.nodes, &sig, &mut self.edges);
         }
         for n in &mut self.nodes {
             n.inflow = 0.0;
@@ -443,7 +529,7 @@ impl Simulation {
     }
 }
 
-fn find(parent: &mut [usize], mut i: usize) -> usize {
+pub(crate) fn find(parent: &mut [usize], mut i: usize) -> usize {
     // Iterative with path halving; bounded by the array length.
     for _ in 0..parent.len() {
         let Some(&p) = parent.get(i) else { return i };

@@ -2,8 +2,8 @@
 //! the editor uses so they always match the current port layouts.
 
 use fluidcraft_model::{
-    Command, ComponentId, ComponentKind, Document, Mark, Point, PortRef, ValveSpec, Ways,
-    command::Outcome,
+    Command, ComponentId, ComponentKind, ContactOperation, Document, Mark, Point, PortRef,
+    ValveSpec, Ways, command::Outcome,
 };
 
 struct Builder {
@@ -22,6 +22,17 @@ impl Builder {
             kind,
             pos: Point::new(x, y),
             rotation: 0,
+        }) {
+            Ok(Outcome::Component(id)) => id,
+            _ => ComponentId(0),
+        }
+    }
+
+    fn add_rotated(&mut self, kind: ComponentKind, x: f32, y: f32, rotation: u8) -> ComponentId {
+        match self.doc.apply(Command::AddComponent {
+            kind,
+            pos: Point::new(x, y),
+            rotation,
         }) {
             Ok(Outcome::Component(id)) => id,
             _ => ComponentId(0),
@@ -194,6 +205,90 @@ fn reciprocation() -> Document {
     b.doc
 }
 
+fn contact(normally_closed: bool, operation: ContactOperation) -> ComponentKind {
+    ComponentKind::Contact {
+        normally_closed,
+        operation,
+    }
+}
+
+/// Ladder logic: start S1, stop S2, relay K1 holds itself and switches solenoid Y1.
+fn electro_start_stop() -> Document {
+    let mut b = Builder::new("Electro-pneumatic start / stop with a self-holding relay");
+    let k1 = b.add(
+        ComponentKind::RelayCoil {
+            on_delay_s: 0.0,
+            off_delay_s: 0.0,
+        },
+        60.0,
+        260.0,
+    );
+    let y1 = b.add(ComponentKind::SolenoidCoil, 200.0, 260.0);
+    let plus1 = b.add(ComponentKind::ElectricSupply, 60.0, 40.0);
+    let plus2 = b.add(ComponentKind::ElectricSupply, 200.0, 40.0);
+    let zero1 = b.add(ComponentKind::ElectricGround, 60.0, 330.0);
+    let zero2 = b.add(ComponentKind::ElectricGround, 200.0, 330.0);
+    let stop = b.add(contact(true, ContactOperation::PushButton), 60.0, 100.0);
+    let start = b.add(contact(false, ContactOperation::PushButton), 60.0, 180.0);
+    let relay = || ContactOperation::Relay { label: "K1".into() };
+    let hold = b.add(contact(false, relay()), 120.0, 180.0);
+    let power = b.add(contact(false, relay()), 200.0, 180.0);
+    let lamp = b.add(ComponentKind::Lamp, 260.0, 260.0);
+    b.label(stop, "S2");
+    b.label(start, "S1");
+    b.label(hold, "K1");
+    b.label(power, "K1");
+    // Rung 1: +24 V - S2 - (S1 || K1) - K1 - 0 V
+    b.wire(plus1, 0, stop, 0);
+    b.wire(stop, 1, start, 0);
+    b.wire(stop, 1, hold, 0);
+    b.wire(start, 1, k1, 0);
+    b.wire(hold, 1, k1, 0);
+    b.wire(k1, 1, zero1, 0);
+    // Rung 2: +24 V - K1 - (Y1 || H1) - 0 V
+    b.wire(plus2, 0, power, 0);
+    b.wire(power, 1, y1, 0);
+    b.wire(power, 1, lamp, 0);
+    b.wire(y1, 1, zero2, 0);
+    b.wire(lamp, 1, zero2, 0);
+    // Air side
+    let cyl = b.add(ComponentKind::double_acting(100.0), 470.0, 120.0);
+    let valve = b.valve(ValveSpec::solenoid(Ways::W52, "Y1"), 450.0, 250.0);
+    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 470.0, 340.0);
+    b.wire(supply, 0, valve, 0);
+    b.wire(valve, 3, cyl, 0); // 4 -> A
+    b.wire(valve, 1, cyl, 1); // 2 -> B
+    b.doc
+}
+
+/// Pneumatic time delay: a reservoir fills through a throttle until it pilots the valve.
+fn reservoir_delay() -> Document {
+    let mut b = Builder::new("Time delay with an air reservoir");
+    let cyl = b.add(ComponentKind::single_acting(50.0), 330.0, 60.0);
+    let main = b.valve(ValveSpec::pilot(Ways::W32), 290.0, 170.0);
+    let tank = b.add(ComponentKind::Reservoir { volume_l: 0.2 }, 160.0, 300.0);
+    let gauge = b.add(ComponentKind::PressureGauge, 100.0, 230.0);
+    // Turned half round: fill flows 2 -> 1 through the throttle, exhaust 1 -> 2 freely.
+    let flow = b.add_rotated(
+        ComponentKind::OneWayFlowControl { opening_pct: 8.0 },
+        160.0,
+        390.0,
+        2,
+    );
+    let lever = b.valve(ValveSpec::lever_detent(Ways::W32), 150.0, 470.0);
+    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 160.0, 560.0);
+    let supply2 = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 300.0, 260.0);
+    b.label(lever, "Start");
+    b.wire(supply, 0, lever, 0);
+    b.wire(lever, 1, flow, 1);
+    b.wire(flow, 0, tank, 0);
+    b.wire(tank, 1, main, 3); // pilot 12
+    b.wire(tank, 1, gauge, 0);
+    b.wire(supply2, 0, main, 0);
+    b.wire(main, 1, cyl, 0);
+    b.doc
+}
+
 /// All examples, in menu order.
 pub fn all() -> Vec<(&'static str, Document)> {
     vec![
@@ -202,5 +297,7 @@ pub fn all() -> Vec<(&'static str, Document)> {
         ("Memory valve", memory_valve()),
         ("AND / OR logic", and_or_logic()),
         ("Automatic reciprocation", reciprocation()),
+        ("Electro-pneumatic start / stop", electro_start_stop()),
+        ("Time delay with a reservoir", reservoir_delay()),
     ]
 }

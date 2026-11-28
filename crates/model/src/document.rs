@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ComponentKind, ModelError, Point};
+use crate::{ComponentKind, Domain, ModelError, Point};
 
 pub const FORMAT_VERSION: u32 = 2;
 pub const MAX_COMPONENTS: usize = 5_000;
@@ -146,6 +146,45 @@ impl Document {
         }
     }
 
+    /// Which domains (air, electric) the line network containing `p` touches, following
+    /// lines through junctions.
+    pub fn net_domains(&self, p: PortRef) -> (bool, bool) {
+        let mut seen: HashSet<PortRef> = HashSet::new();
+        let mut stack = vec![p];
+        let (mut air, mut elec) = (false, false);
+        while let Some(q) = stack.pop() {
+            if !seen.insert(q) || seen.len() > MAX_LINES * 2 + 2 {
+                continue;
+            }
+            let domain = self
+                .component(q.component)
+                .and_then(|c| c.kind.ports().get(q.port).map(|d| d.role.domain()));
+            match domain {
+                Some(Domain::Pneumatic) => air = true,
+                Some(Domain::Electric) => elec = true,
+                Some(Domain::Any) | None => {}
+            }
+            for l in &self.lines {
+                if l.a == q {
+                    stack.push(l.b);
+                } else if l.b == q {
+                    stack.push(l.a);
+                }
+            }
+        }
+        (air, elec)
+    }
+
+    /// Refuse a line that would join air ports and electrical terminals into one network.
+    pub fn check_domains(&self, a: PortRef, b: PortRef) -> Result<(), ModelError> {
+        let (a_air, a_elec) = self.net_domains(a);
+        let (b_air, b_elec) = self.net_domains(b);
+        if (a_air || b_air) && (a_elec || b_elec) {
+            return Err(ModelError::MixedDomains);
+        }
+        Ok(())
+    }
+
     pub fn to_json(&self) -> Result<String, ModelError> {
         serde_json::to_string_pretty(self).map_err(|e| ModelError::Parse(e.to_string()))
     }
@@ -217,6 +256,11 @@ impl Document {
                     field: "waypoints",
                     reason: "too many or not finite".into(),
                 });
+            }
+        }
+        for l in &self.lines {
+            if let (true, true) = self.net_domains(l.a) {
+                return Err(ModelError::MixedDomains);
             }
         }
         self.next_id = self.next_id.max(max_id.saturating_add(1));

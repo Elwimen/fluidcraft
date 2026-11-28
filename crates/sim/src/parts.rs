@@ -28,7 +28,18 @@ const V_REST: f64 = 1.0e-4;
 /// A roller is operated while the rod is within this distance of its mark, m.
 const MARK_WINDOW: f64 = 1.0e-3;
 
-/// Mark labels → dense ids, shared by cylinders (which set them) and rollers (which read them).
+/// Label interners shared while the network is built.
+#[derive(Default)]
+pub(crate) struct Labels {
+    /// Cylinder marks: set by cylinders, read by rollers and limit switches.
+    pub marks: Marks,
+    /// Valve solenoid coils: set by the electrical circuit, read by valve actuators.
+    pub coils: Marks,
+    /// Relays: set by relay coils, read by relay contacts.
+    pub relays: Marks,
+}
+
+/// Labels → dense ids.
 #[derive(Default)]
 pub(crate) struct Marks {
     ids: HashMap<String, usize>,
@@ -43,6 +54,12 @@ impl Marks {
     pub fn len(&self) -> usize {
         self.ids.len()
     }
+}
+
+/// Switching signals of one step: cylinder marks reached and solenoid coils energized.
+pub(crate) struct Signals<'a> {
+    pub marks: &'a [bool],
+    pub coils: &'a [bool],
 }
 
 pub(crate) enum Part {
@@ -71,18 +88,25 @@ struct Side {
     pilot: Option<usize>,
     pilot_on: bool,
     rollers: Vec<usize>,
+    /// Solenoid coil labels (ids in [`Labels::coils`]).
+    solenoids: Vec<usize>,
     spring: bool,
 }
 
 impl Side {
-    fn build(actuators: &[Actuator], pilot: Option<usize>, marks: &mut Marks) -> Self {
+    fn build(actuators: &[Actuator], pilot: Option<usize>, labels: &mut Labels) -> Self {
         let mut s = Side::default();
         for a in actuators {
             match a {
                 Actuator::PushButton | Actuator::Lever => s.manual = true,
                 Actuator::Roller { mark } => {
                     if !mark.is_empty() {
-                        s.rollers.push(marks.id(mark));
+                        s.rollers.push(labels.marks.id(mark));
+                    }
+                }
+                Actuator::Solenoid { label } => {
+                    if !label.is_empty() {
+                        s.solenoids.push(labels.coils.id(label));
                     }
                 }
                 Actuator::Pilot => s.pilot = pilot,
@@ -94,7 +118,7 @@ impl Side {
 
     /// Whether this side is signalling now (springs do not count). With a detent the manual
     /// actuator is handled by [`Valve::set_pressed`] instead.
-    fn active(&mut self, gauge: &dyn Fn(usize) -> f64, marks: &[bool], detent: bool) -> bool {
+    fn active(&mut self, gauge: &dyn Fn(usize) -> f64, sig: &Signals, detent: bool) -> bool {
         if let Some(n) = self.pilot {
             let p = gauge(n);
             if p > PILOT_ON {
@@ -104,11 +128,11 @@ impl Side {
             }
         }
         let manual = self.manual && self.pressed && !detent;
-        let roller = self
-            .rollers
-            .iter()
-            .any(|m| marks.get(*m).copied().unwrap_or(false));
-        manual || self.pilot_on || roller
+        let on = |list: &[usize], states: &[bool]| {
+            list.iter()
+                .any(|m| states.get(*m).copied().unwrap_or(false))
+        };
+        manual || self.pilot_on || on(&self.rollers, sig.marks) || on(&self.solenoids, sig.coils)
     }
 }
 
@@ -179,6 +203,39 @@ fn series(a: f64, b: f64) -> f64 {
     1.0 / (1.0 / (a * a) + 1.0 / (b * b)).sqrt()
 }
 
+/// Dynamic viscosity of air at 20 °C, Pa·s.
+const MU_AIR: f64 = 1.81e-5;
+/// Fittings of a reservoir: generous, the tank should not throttle anything.
+const C_RESERVOIR: f64 = 3.0e-8;
+
+/// A tube as a chain of laminar segments with the tube's volume split between the nodes.
+/// Flow per segment: `q = π d⁴ (p1² - p2²) / (256 μ ℓ R T)` (isothermal Hagen–Poiseuille),
+/// limited by the bore acting as an orifice.
+fn tube(a: usize, b: usize, length: f64, d: f64, nodes: &mut Vec<Node>, edges: &mut Vec<Edge>) {
+    let length = length.max(0.01);
+    let d = d.max(1e-4);
+    let segments = (length / 0.5).ceil().clamp(2.0, 8.0) as usize;
+    let seg_len = length / segments as f64;
+    let area = std::f64::consts::PI * d * d / 4.0;
+    let k =
+        std::f64::consts::PI * d.powi(4) / (256.0 * MU_AIR * seg_len * crate::R_AIR * crate::T_AIR);
+    // Orifice of the bore: C ≈ 0.126 d² dm³/(s·bar) with d in mm.
+    let c_bore = 0.126 * (d * 1000.0).powi(2) * 1.0e-8;
+    let mut prev = a;
+    for i in 0..segments {
+        let next = if i + 1 == segments {
+            b
+        } else {
+            nodes.push(Node::volume(area * seg_len));
+            nodes.len() - 1
+        };
+        let mut e = Edge::new(prev, next, c_bore);
+        e.laminar = Some(k);
+        push(edges, e);
+        prev = next;
+    }
+}
+
 fn throttle_c(opening_pct: f64) -> f64 {
     C_THROTTLE_FULL * (opening_pct / 100.0).clamp(0.0, 1.0)
 }
@@ -202,7 +259,7 @@ impl Part {
         ports: &[usize],
         nodes: &mut Vec<Node>,
         edges: &mut Vec<Edge>,
-        marks: &mut Marks,
+        labels: &mut Labels,
     ) -> Self {
         match kind {
             ComponentKind::AirSupply { pressure_bar } => {
@@ -212,7 +269,7 @@ impl Part {
                 Part::Supply { node: src }
             }
             ComponentKind::Valve(spec) => {
-                Part::Valve(Box::new(Valve::build(spec, ports, edges, marks)))
+                Part::Valve(Box::new(Valve::build(spec, ports, edges, labels)))
             }
             ComponentKind::SingleActingCylinder {
                 bore_mm,
@@ -230,7 +287,7 @@ impl Part {
                     spring: *spring_n,
                     marks: m
                         .iter()
-                        .map(|m| (marks.id(&m.label), m.position_mm / 1000.0))
+                        .map(|m| (labels.marks.id(&m.label), m.position_mm / 1000.0))
                         .collect(),
                 },
                 port(ports, 0),
@@ -253,7 +310,7 @@ impl Part {
                     spring: 0.0,
                     marks: m
                         .iter()
-                        .map(|m| (marks.id(&m.label), m.position_mm / 1000.0))
+                        .map(|m| (labels.marks.id(&m.label), m.position_mm / 1000.0))
                         .collect(),
                 },
                 port(ports, 0),
@@ -294,7 +351,36 @@ impl Part {
             ComponentKind::PressureGauge => Part::Gauge {
                 node: port(ports, 0),
             },
-            ComponentKind::Junction => Part::Static,
+            ComponentKind::Reservoir { volume_l } => {
+                nodes.push(Node::volume((volume_l / 1000.0).max(1e-7)));
+                let tank = nodes.len() - 1;
+                push(edges, Edge::new(port(ports, 0), tank, C_RESERVOIR));
+                push(edges, Edge::new(port(ports, 1), tank, C_RESERVOIR));
+                Part::Static
+            }
+            ComponentKind::Tube {
+                length_m,
+                inner_diameter_mm,
+            } => {
+                tube(
+                    port(ports, 0),
+                    port(ports, 1),
+                    *length_m,
+                    inner_diameter_mm / 1000.0,
+                    nodes,
+                    edges,
+                );
+                Part::Static
+            }
+            // The electrical circuit is solved separately (crate::electric).
+            ComponentKind::Junction
+            | ComponentKind::ElectricSupply
+            | ComponentKind::ElectricGround
+            | ComponentKind::Contact { .. }
+            | ComponentKind::PressureSwitch { .. }
+            | ComponentKind::RelayCoil { .. }
+            | ComponentKind::SolenoidCoil
+            | ComponentKind::Lamp => Part::Static,
         }
     }
 
@@ -390,10 +476,10 @@ impl Part {
         }
     }
 
-    pub fn update_edges(&mut self, dt: f64, nodes: &[Node], marks: &[bool], edges: &mut [Edge]) {
+    pub fn update_edges(&mut self, dt: f64, nodes: &[Node], sig: &Signals, edges: &mut [Edge]) {
         let gauge = |n: usize| nodes.get(n).map_or(0.0, |n| n.p - P_ATM);
         match self {
-            Part::Valve(v) => v.update(dt, &gauge, marks, edges),
+            Part::Valve(v) => v.update(dt, &gauge, sig, edges),
             Part::Logic(l) => l.update(&gauge, edges),
             Part::Static
             | Part::Supply { .. }
@@ -411,7 +497,12 @@ impl Part {
 }
 
 impl Valve {
-    fn build(spec: &ValveSpec, ports: &[usize], edges: &mut Vec<Edge>, marks: &mut Marks) -> Self {
+    fn build(
+        spec: &ValveSpec,
+        ports: &[usize],
+        edges: &mut Vec<Edge>,
+        labels: &mut Labels,
+    ) -> Self {
         let defs = spec.ports();
         let main = defs.iter().filter(|d| d.role != PortRole::Pilot).count();
         let left_pilot = spec.has_left_pilot().then(|| port(ports, main));
@@ -443,8 +534,8 @@ impl Valve {
             detent: spec.detent,
             spool: 0.0,
             held: None,
-            left: Side::build(&spec.left, left_pilot, marks),
-            right: Side::build(&spec.right, right_pilot, marks),
+            left: Side::build(&spec.left, left_pilot, labels),
+            right: Side::build(&spec.right, right_pilot, labels),
             passages,
         }
     }
@@ -508,9 +599,9 @@ impl Valve {
         }
     }
 
-    fn target(&mut self, gauge: &dyn Fn(usize) -> f64, marks: &[bool]) -> f64 {
-        let l = self.left.active(gauge, marks, self.detent);
-        let r = self.right.active(gauge, marks, self.detent);
+    fn target(&mut self, gauge: &dyn Fn(usize) -> f64, sig: &Signals) -> f64 {
+        let l = self.left.active(gauge, sig, self.detent);
+        let r = self.right.active(gauge, sig, self.detent);
         let (a, rest_b) = if self.three { (1.0, -1.0) } else { (1.0, 0.0) };
         let target = match (l, r) {
             (true, false) => Some(a),
@@ -549,14 +640,8 @@ impl Valve {
         }
     }
 
-    fn update(
-        &mut self,
-        dt: f64,
-        gauge: &dyn Fn(usize) -> f64,
-        marks: &[bool],
-        edges: &mut [Edge],
-    ) {
-        let target = self.target(gauge, marks);
+    fn update(&mut self, dt: f64, gauge: &dyn Fn(usize) -> f64, sig: &Signals, edges: &mut [Edge]) {
+        let target = self.target(gauge, sig);
         let step = dt / T_SWITCH;
         self.spool = if self.spool < target {
             (self.spool + step).min(target)

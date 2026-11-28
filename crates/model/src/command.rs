@@ -52,6 +52,19 @@ pub enum Command {
     Paste {
         clip: Clip,
     },
+    /// Put a new junction at `at` on a line, splitting the line through it, and optionally
+    /// connect `connect` to that junction (a line dropped onto another line).
+    SplitLine {
+        line: LineId,
+        at: Point,
+        #[serde(default)]
+        connect: Option<PortRef>,
+    },
+    /// Split a line through an existing junction (a junction dragged onto a line).
+    InsertIntoLine {
+        line: LineId,
+        junction: ComponentId,
+    },
 }
 
 /// Components and lines copied from a circuit. Lines refer to components by their index in
@@ -236,6 +249,7 @@ impl Document {
                 if self.lines.iter().any(|l| l.joins(a, b)) {
                     return Err(ModelError::DuplicateLine);
                 }
+                self.check_domains(a, b)?;
                 if self.lines.len() >= MAX_LINES {
                     return Err(ModelError::TooLarge("lines"));
                 }
@@ -272,11 +286,82 @@ impl Document {
                 Ok(Outcome::Done)
             }
             Command::Paste { clip } => self.paste(clip),
+            Command::SplitLine { line, at, connect } => {
+                check_pos(at)?;
+                self.atomically(|doc| {
+                    let Outcome::Component(j) = doc.apply(Command::AddComponent {
+                        kind: ComponentKind::Junction,
+                        pos: at,
+                        rotation: 0,
+                    })?
+                    else {
+                        return Err(ModelError::Parse("split".into()));
+                    };
+                    doc.split_through(line, j)?;
+                    if let Some(from) = connect {
+                        doc.apply(Command::Connect {
+                            a: from,
+                            b: PortRef {
+                                component: j,
+                                port: 0,
+                            },
+                        })?;
+                    }
+                    Ok(Outcome::Component(j))
+                })
+            }
+            Command::InsertIntoLine { line, junction } => self.atomically(|doc| {
+                doc.split_through(line, junction)?;
+                Ok(Outcome::Done)
+            }),
         }
     }
 }
 
 impl Document {
+    /// Run `f`; on error put the document back as it was.
+    fn atomically(
+        &mut self,
+        f: impl FnOnce(&mut Document) -> Result<Outcome, ModelError>,
+    ) -> Result<Outcome, ModelError> {
+        let before = self.clone();
+        let result = f(self);
+        if result.is_err() {
+            *self = before;
+        }
+        result
+    }
+
+    /// Replace line `id` (a–b) by a–junction and junction–b.
+    fn split_through(&mut self, id: LineId, junction: ComponentId) -> Result<(), ModelError> {
+        let j = self
+            .component(junction)
+            .ok_or(ModelError::NoComponent(junction.0))?;
+        if j.kind != ComponentKind::Junction {
+            return Err(ModelError::InvalidValue {
+                field: "junction",
+                reason: "only a junction can be put into a line".into(),
+            });
+        }
+        let line = self
+            .lines
+            .iter()
+            .find(|l| l.id == id)
+            .cloned()
+            .ok_or(ModelError::NoLine(id.0))?;
+        if line.touches(junction) {
+            return Err(ModelError::SelfConnection);
+        }
+        self.apply(Command::RemoveLine { id })?;
+        let jp = PortRef {
+            component: junction,
+            port: 0,
+        };
+        self.apply(Command::Connect { a: line.a, b: jp })?;
+        self.apply(Command::Connect { a: jp, b: line.b })?;
+        Ok(())
+    }
+
     /// Add a clip atomically: on any error the document is left unchanged.
     fn paste(&mut self, clip: Clip) -> Result<Outcome, ModelError> {
         if self.components.len().saturating_add(clip.components.len()) > MAX_COMPONENTS {
@@ -669,6 +754,108 @@ mod tests {
         };
         let before = ed.doc.clone();
         assert!(ed.execute(Command::Paste { clip: bad }).is_err());
+        assert_eq!(ed.doc, before);
+    }
+
+    #[test]
+    fn air_and_electricity_never_share_a_line_network() {
+        let mut ed = Editor::default();
+        let supply = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let plus = add(&mut ed, ComponentKind::ElectricSupply);
+        let j = add(&mut ed, ComponentKind::Junction);
+        let lamp = add(&mut ed, ComponentKind::Lamp);
+        let p = |component, port| PortRef { component, port };
+        assert_eq!(
+            ed.execute(Command::Connect {
+                a: p(supply, 0),
+                b: p(plus, 0)
+            }),
+            Err(ModelError::MixedDomains)
+        );
+        ed.execute(Command::Connect {
+            a: p(plus, 0),
+            b: p(j, 0),
+        })
+        .unwrap();
+        assert_eq!(
+            ed.execute(Command::Connect {
+                a: p(j, 0),
+                b: p(supply, 0)
+            }),
+            Err(ModelError::MixedDomains),
+            "not through a junction either"
+        );
+        ed.execute(Command::Connect {
+            a: p(j, 0),
+            b: p(lamp, 0),
+        })
+        .unwrap();
+        let text = ed.doc.to_json().unwrap();
+        assert!(Document::from_json(&text).is_ok());
+        // A hand-edited file that mixes them is refused.
+        let mut bad = ed.doc.clone();
+        bad.lines.push(Line {
+            id: LineId(999),
+            a: p(supply, 0),
+            b: p(j, 0),
+            waypoints: Vec::new(),
+        });
+        let text = serde_json::to_string(&bad).unwrap();
+        assert_eq!(Document::from_json(&text), Err(ModelError::MixedDomains));
+    }
+
+    #[test]
+    fn splitting_a_line_with_a_junction_connects_the_branch() {
+        let mut ed = Editor::default();
+        let s = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let g1 = add(&mut ed, ComponentKind::PressureGauge);
+        let g2 = add(&mut ed, ComponentKind::PressureGauge);
+        let p = |component, port| PortRef { component, port };
+        let Outcome::Line(line) = ed
+            .execute(Command::Connect {
+                a: p(s, 0),
+                b: p(g1, 0),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let out = ed
+            .execute(Command::SplitLine {
+                line,
+                at: Point::new(50.0, 50.0),
+                connect: Some(p(g2, 0)),
+            })
+            .unwrap();
+        let Outcome::Component(j) = out else { panic!() };
+        assert_eq!(ed.doc.lines.len(), 3, "a-j, j-b and the branch");
+        assert!(ed.doc.lines.iter().all(|l| l.touches(j)));
+        ed.undo().unwrap();
+        assert_eq!(ed.doc.lines.len(), 1, "one undo step");
+        // An existing junction dropped onto the line.
+        let j2 = add(&mut ed, ComponentKind::Junction);
+        ed.execute(Command::InsertIntoLine { line, junction: j2 })
+            .unwrap();
+        assert_eq!(ed.doc.lines.len(), 2);
+        // Not a junction, or an electrical branch on an air line: nothing changes.
+        let plus = add(&mut ed, ComponentKind::ElectricSupply);
+        let air = ed.doc.lines[0].id;
+        let before = ed.doc.clone();
+        assert!(
+            ed.execute(Command::InsertIntoLine {
+                line: air,
+                junction: g2
+            })
+            .is_err()
+        );
+        assert_eq!(
+            ed.execute(Command::SplitLine {
+                line: air,
+                at: Point::new(0.0, 0.0),
+                connect: Some(p(plus, 0))
+            }),
+            Err(ModelError::MixedDomains)
+        );
         assert_eq!(ed.doc, before);
     }
 

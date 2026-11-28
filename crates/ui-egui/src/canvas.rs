@@ -226,17 +226,43 @@ impl FluidApp {
                             waypoints: l.waypoints.iter().map(|w| w.add(delta)).collect(),
                         }),
                 );
+                // A lone junction dropped onto a line joins it.
+                if let [id] = ids.as_slice()
+                    && doc
+                        .component(*id)
+                        .is_some_and(|c| c.kind == ComponentKind::Junction)
+                    && let Some(pos) = doc.component(*id).map(|c| c.pos.add(delta))
+                    && let Some((line, _)) = self.line_point(pos, 3.0, Some(*id))
+                {
+                    cmds.push(Command::InsertIntoLine {
+                        line,
+                        junction: *id,
+                    });
+                }
                 self.run_all(cmds);
             }
-            Drag::Wire { from } => {
-                if let Hit::Port(to) = hit {
+            Drag::Wire { from } => match hit {
+                Hit::Port(to) => {
                     if to != from {
                         self.run(Command::Connect { a: from, b: to });
                     }
-                } else {
-                    self.status = "Drop the line on a port to connect it.".into();
                 }
-            }
+                Hit::Line(_) => {
+                    // Dropped on a line: branch off it through a new junction.
+                    let tol = 8.0 / xf.zoom.max(0.01);
+                    if let Some((line, at)) = self
+                        .pointer_sheet
+                        .and_then(|p| self.line_point(p, tol, None))
+                    {
+                        self.run(Command::SplitLine {
+                            line,
+                            at,
+                            connect: Some(from),
+                        });
+                    }
+                }
+                _ => self.status = "Drop the line on a port or on another line.".into(),
+            },
             Drag::Box { start, now, add } => {
                 let mut ids = self.components_in(xf, Rect::from_two_pos(start, now));
                 if add {
@@ -365,6 +391,26 @@ impl FluidApp {
     }
 
     fn place(&mut self, kind: ComponentKind, pos: Point, keep_placing: bool) {
+        // A junction dropped on a line splits the line through it.
+        if kind == ComponentKind::Junction
+            && let Some((line, at)) = self.line_point(pos, 3.0, None)
+        {
+            match self.editor.execute(Command::SplitLine {
+                line,
+                at,
+                connect: None,
+            }) {
+                Ok(fluidcraft_model::command::Outcome::Component(id)) => {
+                    self.selection = Selection::Component(id);
+                }
+                Ok(_) => {}
+                Err(e) => self.status = format!("Not placed: {e}."),
+            }
+            if !keep_placing {
+                self.placing = None;
+            }
+            return;
+        }
         match self.editor.execute(Command::AddComponent {
             kind,
             pos,
@@ -537,20 +583,66 @@ impl FluidApp {
         }
     }
 
+    /// Colour and width of a line: air lines by pressure, wires red while at +24 V.
+    fn line_style(&self, a: PortRef, b: PortRef, theme: &Theme) -> (egui::Color32, f32) {
+        let electric = [a, b].iter().any(|p| {
+            self.editor.doc.component(p.component).is_some_and(|c| {
+                c.kind
+                    .ports()
+                    .get(p.port)
+                    .is_some_and(|d| d.role == fluidcraft_model::PortRole::Electric)
+            })
+        });
+        match &self.sim {
+            Some(s) => match s.sim.terminal_live(a).or(s.sim.terminal_live(b)) {
+                Some(true) => (theme.wire_live, 1.8),
+                Some(false) => (theme.wire_idle, 1.2),
+                None => {
+                    let bar = s.sim.port_bar(a);
+                    (theme.pressure(bar), if bar > 0.05 { 2.4 } else { 1.4 })
+                }
+            },
+            None if electric => (theme.wire_idle, 1.2),
+            None => (theme.line_idle, 1.4),
+        }
+    }
+
+    /// The line under sheet point `p` (within `tol`), and the point on it nearest to `p`,
+    /// snapped to the grid along the segment.
+    fn line_point(&self, p: Point, tol: f32, skip: Option<ComponentId>) -> Option<(LineId, Point)> {
+        let mut best: Option<(f32, LineId, Point)> = None;
+        for l in &self.editor.doc.lines {
+            if skip.is_some_and(|c| l.touches(c)) {
+                continue;
+            }
+            let Some(pts) = self.line_route(l) else {
+                continue;
+            };
+            for w in pts.windows(2) {
+                let [a, b] = w else { continue };
+                let on = if a.y == b.y {
+                    let x = p.snapped().x.clamp(a.x.min(b.x), a.x.max(b.x));
+                    Point::new(x, a.y)
+                } else {
+                    let y = p.snapped().y.clamp(a.y.min(b.y), a.y.max(b.y));
+                    Point::new(a.x, y)
+                };
+                let d = on.distance(p);
+                if d <= tol && best.is_none_or(|(bd, _, _)| d < bd) {
+                    best = Some((d, l.id, on));
+                }
+            }
+        }
+        best.map(|(_, id, at)| (id, at))
+    }
+
     fn draw_lines(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme, hit: Hit) {
         for l in &self.editor.doc.lines {
             let Some(pts) = self.line_route(l) else {
                 continue;
             };
             let screen: Vec<Pos2> = pts.iter().map(|p| xf.to_screen(*p)).collect();
-            let (color, width) = match &self.sim {
-                Some(s) => {
-                    let bar = s.sim.port_bar(l.a);
-                    let w = if bar > 0.05 { 2.4 } else { 1.4 };
-                    (theme.pressure(bar), w)
-                }
-                None => (theme.line_idle, 1.4),
-            };
+            let (color, width) = self.line_style(l.a, l.b, theme);
             let selected = self.selection == Selection::Line(l.id);
             let hovered = matches!(hit, Hit::Line(id) if id == l.id) && self.sim.is_none();
             if selected || hovered {
@@ -579,10 +671,7 @@ impl FluidApp {
             if n >= 2
                 && let Some(s) = self.port_screen(xf, p)
             {
-                let color = match &self.sim {
-                    Some(sim) => theme.pressure(sim.sim.port_bar(p)),
-                    None => theme.line_idle,
-                };
+                let (color, _) = self.line_style(p, p, theme);
                 painter.circle_filled(s, (2.6 * xf.zoom).clamp(2.0, 6.0), color);
             }
         }
@@ -625,6 +714,8 @@ impl FluidApp {
                 zoom: xf.zoom,
                 color,
                 captions: true,
+                energized: theme.energized,
+                lamp_on: theme.lamp_on,
             };
             let open: Vec<bool> = (0..c.port_count())
                 .map(|i| {
@@ -712,8 +803,18 @@ impl FluidApp {
         if let (Drag::Wire { from }, Some(h)) = (&self.drag, hover)
             && let Some(a) = self.port_screen(xf, *from)
         {
+            let tol = 8.0 / xf.zoom.max(0.01);
             let end = match hit {
                 Hit::Port(p) => self.port_screen(xf, p).unwrap_or(h),
+                Hit::Line(_) => match self.line_point(xf.to_sheet(h), tol, None) {
+                    Some((_, at)) => {
+                        // Where the new junction will go.
+                        let s = xf.to_screen(at);
+                        painter.circle_filled(s, 4.0, theme.hover);
+                        s
+                    }
+                    None => h,
+                },
                 _ => h,
             };
             let corner = pos2(a.x, end.y);
@@ -731,6 +832,8 @@ impl FluidApp {
                 zoom: xf.zoom,
                 color: theme.ghost,
                 captions: false,
+                energized: theme.energized,
+                lamp_on: theme.lamp_on,
             };
             let open: Vec<bool> = kind.ports().iter().map(|_| true).collect();
             symbols::draw(&pen, kind, PartView::None, &open);

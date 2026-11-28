@@ -90,6 +90,10 @@ pub enum Actuator {
     },
     Pilot,
     Spring,
+    /// Electrically operated by the solenoid coil with this label (Y1 …).
+    Solenoid {
+        label: String,
+    },
 }
 
 impl Actuator {
@@ -100,6 +104,7 @@ impl Actuator {
             Actuator::Roller { .. } => "Roller",
             Actuator::Pilot => "Pneumatic pilot",
             Actuator::Spring => "Spring",
+            Actuator::Solenoid { .. } => "Solenoid",
         }
     }
 
@@ -108,7 +113,7 @@ impl Actuator {
     }
 
     /// The choices offered in the configurator.
-    pub fn choices() -> [Actuator; 5] {
+    pub fn choices() -> [Actuator; 6] {
         [
             Actuator::PushButton,
             Actuator::Lever,
@@ -117,6 +122,7 @@ impl Actuator {
             },
             Actuator::Pilot,
             Actuator::Spring,
+            Actuator::Solenoid { label: "Y1".into() },
         ]
     }
 }
@@ -234,6 +240,16 @@ impl ValveSpec {
         Self::new(
             ways,
             vec![Actuator::Roller { mark: mark.into() }],
+            vec![Actuator::Spring],
+        )
+    }
+
+    pub fn solenoid(ways: Ways, label: &str) -> Self {
+        Self::new(
+            ways,
+            vec![Actuator::Solenoid {
+                label: label.into(),
+            }],
             vec![Actuator::Spring],
         )
     }
@@ -401,8 +417,8 @@ impl ValveSpec {
                 return bad("actuators", "one pilot per side");
             }
             for a in side {
-                if let Actuator::Roller { mark } = a
-                    && mark.chars().count() > MAX_MARK_LABEL
+                if let Actuator::Roller { mark: label } | Actuator::Solenoid { label } = a
+                    && label.chars().count() > MAX_MARK_LABEL
                 {
                     return bad("mark", "roller mark labels are at most 16 characters");
                 }

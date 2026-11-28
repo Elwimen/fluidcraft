@@ -4,7 +4,8 @@ use egui::{Sense, Ui, vec2};
 use fluidcraft_model::component::MAX_MARKS;
 use fluidcraft_model::valve::MAX_ACTUATORS_PER_SIDE;
 use fluidcraft_model::{
-    Actuator, Centre, Command, ComponentId, ComponentKind, Exhaust, Mark, ValveSpec, Ways,
+    Actuator, Centre, Command, ComponentId, ComponentKind, ContactOperation, Exhaust, Mark,
+    ValveSpec, Ways,
 };
 use fluidcraft_sim::PartView;
 
@@ -205,9 +206,22 @@ impl FluidApp {
             .flat_map(|(_, m)| m.iter().map(|m| m.label.clone()))
             .filter(|l| !l.is_empty())
             .collect();
+        let labels_of = |pred: fn(&ComponentKind) -> bool| -> Vec<String> {
+            self.editor
+                .doc
+                .components
+                .iter()
+                .filter(|c| pred(&c.kind) && !c.label.is_empty())
+                .map(|c| c.label.clone())
+                .collect()
+        };
+        let relays = labels_of(|k| matches!(k, ComponentKind::RelayCoil { .. }));
+        let solenoids = labels_of(|k| matches!(k, ComponentKind::SolenoidCoil));
         let cx = EditContext {
             label: &c.label,
             marks: &marks,
+            relays: &relays,
+            solenoids: &solenoids,
         };
         let changed = egui::ScrollArea::vertical()
             .show(ui, |ui| edit_kind(ui, &mut kind, &cx))
@@ -294,6 +308,16 @@ impl FluidApp {
                             ui.label(format!("{bar:.2} bar"));
                             ui.end_row();
                         }
+                        PartView::Contact { closed } => {
+                            ui.label(name);
+                            ui.label(if closed { "closed" } else { "open" });
+                            ui.end_row();
+                        }
+                        PartView::Energized { on } => {
+                            ui.label(name);
+                            ui.label(if on { "energized" } else { "off" });
+                            ui.end_row();
+                        }
                         PartView::Valve {
                             spool,
                             three_position,
@@ -346,8 +370,37 @@ fn number(
 struct EditContext<'a> {
     /// Label of the component being edited (default prefix for new marks).
     label: &'a str,
-    /// Every mark label defined on any cylinder, for roller pickers.
+    /// Every mark label defined on any cylinder, for roller and limit switch pickers.
     marks: &'a [String],
+    /// Labels of relay coils, for relay contact pickers.
+    relays: &'a [String],
+    /// Labels of valve solenoid coils, for solenoid actuator pickers.
+    solenoids: &'a [String],
+}
+
+/// A label field with a picker of known labels next to it.
+fn label_picker(ui: &mut Ui, value: &mut String, known: &[String], hint: &str) -> bool {
+    let mut changed = ui
+        .add(
+            egui::TextEdit::singleline(value)
+                .desired_width(56.0)
+                .hint_text(hint),
+        )
+        .changed();
+    if !known.is_empty() {
+        ui.menu_button("…", |ui| {
+            for k in known {
+                if ui.button(k).clicked() {
+                    *value = k.clone();
+                    changed = true;
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text(format!("Pick a {hint}"));
+    }
+    changed
 }
 
 fn slider_pct(ui: &mut Ui, v: &mut f64, text: &str) -> bool {
@@ -356,7 +409,7 @@ fn slider_pct(ui: &mut Ui, v: &mut f64, text: &str) -> bool {
 }
 
 /// Actuators on one side of a valve: one row each, plus an add menu.
-fn actuator_list(ui: &mut Ui, side: &str, list: &mut Vec<Actuator>, marks: &[String]) -> bool {
+fn actuator_list(ui: &mut Ui, side: &str, list: &mut Vec<Actuator>, cx: &EditContext) -> bool {
     let mut changed = false;
     ui.label(egui::RichText::new(side).strong());
     let mut remove = None;
@@ -374,26 +427,12 @@ fn actuator_list(ui: &mut Ui, side: &str, list: &mut Vec<Actuator>, marks: &[Str
                         }
                     }
                 });
-            if let Actuator::Roller { mark } = a {
-                let r = ui.add(
-                    egui::TextEdit::singleline(mark)
-                        .desired_width(56.0)
-                        .hint_text("mark"),
-                );
-                changed |= r.changed();
-                if !marks.is_empty() {
-                    ui.menu_button("…", |ui| {
-                        for m in marks {
-                            if ui.button(m).clicked() {
-                                *mark = m.clone();
-                                changed = true;
-                                ui.close();
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("Pick a cylinder mark");
+            match a {
+                Actuator::Roller { mark } => changed |= label_picker(ui, mark, cx.marks, "mark"),
+                Actuator::Solenoid { label } => {
+                    changed |= label_picker(ui, label, cx.solenoids, "coil")
                 }
+                _ => {}
             }
             if ui.small_button("x").on_hover_text("Remove").clicked() {
                 remove = Some(i);
@@ -450,9 +489,9 @@ fn valve_editor(ui: &mut Ui, v: &mut ValveSpec, cx: &EditContext) -> bool {
         });
     }
     ui.add_space(4.0);
-    changed |= actuator_list(ui, "Left side (switches to a)", &mut v.left, cx.marks);
+    changed |= actuator_list(ui, "Left side (switches to a)", &mut v.left, cx);
     ui.add_space(4.0);
-    changed |= actuator_list(ui, "Right side (switches to b)", &mut v.right, cx.marks);
+    changed |= actuator_list(ui, "Right side (switches to b)", &mut v.right, cx);
     ui.add_space(4.0);
     changed |= ui
         .checkbox(&mut v.detent, "Detent")
@@ -532,11 +571,29 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
         ComponentKind::DoubleActingCylinder { load_kg, .. } => {
             number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg")
         }
+        ComponentKind::PressureSwitch { threshold_bar, .. } => {
+            number(ui, "Switching pressure", threshold_bar, 0.05..=16.0, " bar")
+        }
+        ComponentKind::RelayCoil {
+            on_delay_s,
+            off_delay_s,
+        } => {
+            let mut c = number(ui, "On delay", on_delay_s, 0.0..=3600.0, " s");
+            c |= number(ui, "Off delay", off_delay_s, 0.0..=3600.0, " s");
+            c
+        }
         ComponentKind::CheckValve
         | ComponentKind::ShuttleValve
         | ComponentKind::TwoPressureValve
         | ComponentKind::PressureGauge
-        | ComponentKind::Junction => {
+        | ComponentKind::Junction
+        | ComponentKind::Reservoir { .. }
+        | ComponentKind::Tube { .. }
+        | ComponentKind::ElectricSupply
+        | ComponentKind::ElectricGround
+        | ComponentKind::Contact { .. }
+        | ComponentKind::SolenoidCoil
+        | ComponentKind::Lamp => {
             ui.label(egui::RichText::new("Nothing to adjust while simulating.").weak());
             false
         }
@@ -677,7 +734,108 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             false
         }
         ComponentKind::Junction => {
-            ui.label("Joins any number of lines.");
+            ui.label("Joins any number of lines. Drop it on a line to split the line.");
+            false
+        }
+        ComponentKind::Reservoir { volume_l } => {
+            let c = number(ui, "Volume", volume_l, 0.001..=10_000.0, " l");
+            ui.label(
+                egui::RichText::new("Air flows through both ports; an unused port vents.")
+                    .small()
+                    .weak(),
+            );
+            c
+        }
+        ComponentKind::Tube {
+            length_m,
+            inner_diameter_mm,
+        } => {
+            let mut c = number(ui, "Length", length_m, 0.01..=1000.0, " m");
+            c |= number(ui, "Inner diameter", inner_diameter_mm, 0.1..=100.0, " mm");
+            ui.label(
+                egui::RichText::new(
+                    "Laminar resistance and volume along the line: long, thin tubes delay and \
+                     smooth pressure changes.",
+                )
+                .small()
+                .weak(),
+            );
+            c
+        }
+        ComponentKind::ElectricSupply => {
+            ui.label("+24 V rail of the control circuit.");
+            false
+        }
+        ComponentKind::ElectricGround => {
+            ui.label("0 V rail of the control circuit.");
+            false
+        }
+        ComponentKind::Contact {
+            normally_closed,
+            operation,
+        } => {
+            let mut changed = ui.checkbox(normally_closed, "Normally closed").changed();
+            ui.horizontal(|ui| {
+                ui.label("Operated by");
+                egui::ComboBox::from_id_salt("contact_op")
+                    .selected_text(operation.label())
+                    .show_ui(ui, |ui| {
+                        for choice in ContactOperation::choices() {
+                            let same = std::mem::discriminant(&choice)
+                                == std::mem::discriminant(operation);
+                            if ui.selectable_label(same, choice.label()).clicked() && !same {
+                                *operation = choice;
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.horizontal(|ui| match operation {
+                ContactOperation::Relay { label } => {
+                    ui.label("Relay");
+                    changed |= label_picker(ui, label, cx.relays, "relay");
+                }
+                ContactOperation::Limit { mark } => {
+                    ui.label("Mark");
+                    changed |= label_picker(ui, mark, cx.marks, "mark");
+                }
+                ContactOperation::PushButton | ContactOperation::Latching => {}
+            });
+            changed
+        }
+        ComponentKind::PressureSwitch {
+            normally_closed,
+            threshold_bar,
+        } => {
+            let mut c = ui.checkbox(normally_closed, "Normally closed").changed();
+            c |= number(ui, "Switching pressure", threshold_bar, 0.05..=16.0, " bar");
+            c
+        }
+        ComponentKind::RelayCoil {
+            on_delay_s,
+            off_delay_s,
+        } => {
+            let mut c = number(ui, "On delay", on_delay_s, 0.0..=3600.0, " s");
+            c |= number(ui, "Off delay", off_delay_s, 0.0..=3600.0, " s");
+            ui.label(
+                egui::RichText::new(format!(
+                    "Contacts operated by relay {} follow this coil.",
+                    cx.label
+                ))
+                .small()
+                .weak(),
+            );
+            c
+        }
+        ComponentKind::SolenoidCoil => {
+            ui.label(format!(
+                "Valve actuators set to Solenoid {} follow this coil.",
+                cx.label
+            ));
+            false
+        }
+        ComponentKind::Lamp => {
+            ui.label("Lights while energized.");
             false
         }
     }

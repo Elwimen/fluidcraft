@@ -39,6 +39,15 @@ circuit is kept in the browser's local storage between visits.
 - **Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D** copy, cut, paste (at the pointer) and duplicate,
   lines included. The clipboard holds text, so circuits paste between windows and tabs.
 - Drag a segment of a line to move it; **Reset route** in the line's properties undoes bends.
+- Drop the end of a new line onto an existing line to branch off it, or drop a junction
+  from the library onto a line: the line is split through a junction.
+- **Electrical control (24 V):** +24 V and 0 V rails, contacts (NO / NC) operated by a
+  pushbutton, a latching switch, a relay (by label, e.g. `K1`) or a cylinder mark (limit
+  switch), pressure switches, relay coils with on / off delay (timer relays), valve
+  solenoid coils (`Y1`, operating valves whose actuator is *Solenoid Y1*) and lamps. Wires
+  at +24 V turn red; a short circuit is reported. Air and electrical lines never mix.
+- **Air reservoir** (a volume) and **tube** (length and bore: a long or capillary line
+  that delays and smooths pressure changes).
 - **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a
   pushbutton valve, or click a lever valve to toggle it. A valve with manual actuators on
   both sides is operated on the side you click.

@@ -24,8 +24,11 @@
 - [x] Web build (wasm, WebGL2) with browser open/save and local autosave
 
 ## M2: electro-pneumatics
-Relay/ladder layer: 24 V supply, switches, relays, solenoid valves, limit switches,
-proximity sensors, timers, counters.
+- [x] 24 V ladder layer: rails, NO / NC contacts (pushbutton, latching, relay, limit),
+      pressure switch, relay and timer relay coils, valve solenoids, lamps, short detection
+- [x] Air reservoir; long / capillary tube (laminar, distributed volume)
+- [ ] Proximity sensors, counters, electrical diagram numbering (current paths, contact
+      tables under coils)
 
 ## M3: hydraulics
 Shared solver core with oil (compressibility, pump, pressure relief, motors, accumulators).

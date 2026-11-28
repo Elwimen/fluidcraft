@@ -55,7 +55,9 @@ symbol artwork, text or library data. Note in the commit when a fact came from t
 | Commands, undo | `crates/model/src/command.rs` |
 | Network build, integration | `crates/sim/src/lib.rs` |
 | ISO 6358 flow | `crates/sim/src/flow.rs` |
-| Valves, cylinders, logic | `crates/sim/src/parts.rs` |
+| Valves, cylinders, logic, reservoir, tube | `crates/sim/src/parts.rs` |
+| 24 V control circuit | `crates/model/src/electric.rs`, `crates/sim/src/electric.rs` |
+| Configurable valve | `crates/model/src/valve.rs` |
 | Symbols | `crates/ui-egui/src/symbols.rs` |
 | Sheet interaction | `crates/ui-egui/src/canvas.rs` |
 | Library and properties panels | `crates/ui-egui/src/panels.rs` |

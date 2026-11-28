@@ -669,6 +669,12 @@ impl FluidApp {
                 Some(s) => {
                     let state = if s.paused { "Paused" } else { "Running" };
                     ui.label(format!("{state} · t = {:.2} s", s.sim.time()));
+                    if s.sim.short_circuit() {
+                        ui.colored_label(
+                            theme.warn,
+                            "Short circuit: +24 V is connected straight to 0 V",
+                        );
+                    }
                     let leak = s.sim.leak_l_per_min();
                     if leak > 0.5 {
                         ui.colored_label(
@@ -777,6 +783,75 @@ mod tests {
             }
         }
         assert!(strokes >= 2, "{strokes} strokes in 8 s");
+    }
+
+    fn example(name: &str) -> Document {
+        examples::all()
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, d)| d)
+            .unwrap()
+    }
+
+    fn by_label(doc: &Document, label: &str) -> ComponentId {
+        doc.components.iter().find(|c| c.label == label).unwrap().id
+    }
+
+    fn cylinder_position(sim: &Simulation, doc: &Document) -> f64 {
+        let id = doc
+            .components
+            .iter()
+            .find(|c| c.kind.cylinder_marks().is_some())
+            .unwrap()
+            .id;
+        match sim.view(id) {
+            fluidcraft_sim::PartView::Cylinder { position, .. } => position,
+            _ => panic!(),
+        }
+    }
+
+    fn run(sim: &mut Simulation, seconds: f64) {
+        for _ in 0..(seconds / 0.05).round() as usize {
+            sim.advance(0.05);
+        }
+    }
+
+    #[test]
+    fn electro_pneumatic_example_starts_and_stops() {
+        let doc = example("Electro-pneumatic start / stop");
+        assert_eq!(doc.lines.len(), 14);
+        let mut sim = Simulation::new(&doc);
+        let (start, stop) = (by_label(&doc, "S1"), by_label(&doc, "S2"));
+        run(&mut sim, 0.3);
+        assert_eq!(cylinder_position(&sim, &doc), 0.0);
+        sim.set_pressed(start, true, true);
+        run(&mut sim, 0.1);
+        sim.set_pressed(start, true, false);
+        run(&mut sim, 1.0);
+        assert_eq!(cylinder_position(&sim, &doc), 1.0, "extends and stays out");
+        sim.set_pressed(stop, true, true);
+        run(&mut sim, 0.1);
+        sim.set_pressed(stop, true, false);
+        run(&mut sim, 1.0);
+        assert_eq!(cylinder_position(&sim, &doc), 0.0, "stop retracts it");
+    }
+
+    #[test]
+    fn reservoir_example_extends_only_after_a_delay() {
+        let doc = example("Time delay with a reservoir");
+        let mut sim = Simulation::new(&doc);
+        let start = by_label(&doc, "Start");
+        run(&mut sim, 0.3);
+        sim.set_pressed(start, true, true);
+        sim.set_pressed(start, true, false);
+        run(&mut sim, 0.3);
+        assert_eq!(cylinder_position(&sim, &doc), 0.0, "still waiting");
+        let mut t = 0.3;
+        while cylinder_position(&sim, &doc) < 1.0 && t < 20.0 {
+            run(&mut sim, 0.1);
+            t += 0.1;
+        }
+        assert!(t > 0.6 && t < 20.0, "extends after {t:.1} s");
     }
 
     #[test]
