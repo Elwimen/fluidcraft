@@ -65,6 +65,13 @@ impl Pen<'_> {
         ));
     }
 
+    fn dashed_rect(&self, a: P, b: P) {
+        self.dashed(a, (b.0, a.1));
+        self.dashed((b.0, a.1), b);
+        self.dashed(b, (a.0, b.1));
+        self.dashed((a.0, b.1), a);
+    }
+
     pub fn rect(&self, a: P, b: P) {
         let pts = vec![self.s(a), self.s((b.0, a.1)), self.s(b), self.s((a.0, b.1))];
         self.painter.add(Shape::closed_line(pts, self.stroke()));
@@ -178,7 +185,19 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
             b(-42.0, -12.0, 46.0, 20.0)
         }
         ComponentKind::OneWayFlowControl { .. } => b(-12.0, -30.0, 22.0, 30.0),
-        ComponentKind::Throttle { .. } | ComponentKind::CheckValve => b(-12.0, -30.0, 12.0, 30.0),
+        ComponentKind::PilotedCheckValve { .. } => b(-30.0, -30.0, 12.0, 30.0),
+        ComponentKind::PressureRegulator { .. } => b(-22.0, -30.0, 28.0, 30.0),
+        ComponentKind::PressureReliefValve { .. } => b(-16.0, -24.0, 20.0, 30.0),
+        ComponentKind::TimeDelayValve { .. } => b(-62.0, -24.0, 48.0, 30.0),
+        ComponentKind::QuickExhaustValve => b(-12.0, -30.0, 36.0, 12.0),
+        ComponentKind::Silencer | ComponentKind::Plug => b(-6.0, -10.0, 6.0, 10.0),
+        ComponentKind::FlowMeter => b(-12.0, -30.0, 12.0, 30.0),
+        ComponentKind::SemiRotaryActuator { .. } | ComponentKind::AirMotor { .. } => {
+            b(-24.0, -20.0, 26.0, 30.0)
+        }
+        ComponentKind::Throttle { .. } | ComponentKind::CheckValve { .. } => {
+            b(-12.0, -30.0, 12.0, 30.0)
+        }
         ComponentKind::ShuttleValve | ComponentKind::TwoPressureValve => {
             b(-30.0, -20.0, 30.0, 12.0)
         }
@@ -201,7 +220,7 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
 /// `open_ports[i]` is true when port `i` has no line.
 pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]) {
     match kind {
-        ComponentKind::AirSupply { pressure_bar } => {
+        ComponentKind::AirSupply { pressure_bar, .. } => {
             pen.circle((0.0, 0.0), 10.0);
             pen.triangle((0.0, -6.0), (-5.0, 3.0), (5.0, 3.0), false);
             pen.line((0.0, -10.0), (0.0, -20.0));
@@ -217,16 +236,104 @@ pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]
         }
         ComponentKind::Valve(spec) => valve(pen, spec, spool(view), open_ports),
         ComponentKind::SingleActingCylinder {
-            stroke_mm, marks, ..
+            stroke_mm,
+            marks,
+            options,
+            ..
         } => {
-            cylinder(pen, false, position(view));
+            cylinder(pen, false, false, position(view));
+            cushions(pen, options.cushion_mm > 0.0);
             cylinder_marks(pen, *stroke_mm, marks);
         }
         ComponentKind::DoubleActingCylinder {
-            stroke_mm, marks, ..
+            stroke_mm,
+            marks,
+            options,
+            through_rod,
+            ..
         } => {
-            cylinder(pen, true, position(view));
+            cylinder(pen, true, *through_rod, position(view));
+            cushions(pen, options.cushion_mm > 0.0);
             cylinder_marks(pen, *stroke_mm, marks);
+        }
+        ComponentKind::SemiRotaryActuator { swing_deg, .. } => {
+            semi_rotary(pen, *swing_deg, position(view))
+        }
+        ComponentKind::AirMotor { .. } => air_motor(pen, view),
+        ComponentKind::PilotedCheckValve { .. } => {
+            pen.line((0.0, 30.0), (0.0, 7.0));
+            pen.line((0.0, -5.0), (0.0, -30.0));
+            check(pen, 0.0, 0.0);
+            pen.dashed((-30.0, 0.0), (-6.0, 0.0));
+        }
+        ComponentKind::PressureRegulator {
+            set_bar,
+            service_unit,
+        } => regulator(pen, *set_bar, *service_unit),
+        ComponentKind::PressureReliefValve { set_bar } => relief(pen, *set_bar),
+        ComponentKind::TimeDelayValve {
+            normally_open,
+            opening_pct,
+        } => {
+            let mut spec = ValveSpec::pilot(fluidcraft_model::Ways::W32);
+            spec.normally_open = *normally_open;
+            valve(pen, &spec, spool(view), open_ports);
+            // Adjustable throttle and reservoir on the pilot line, in one housing.
+            pen.line((-60.0, 0.0), (-58.0, 0.0));
+            pen.rect((-58.0, -3.0), (-52.0, 3.0));
+            pen.flow((-58.0, 3.0), (-52.0, -3.0));
+            pen.line((-45.0, 0.0), (-45.0, -8.0));
+            pen.line((-49.0, -9.0), (-41.0, -9.0));
+            pen.arc((-49.0, -12.0), 3.0, 90.0, 270.0);
+            pen.arc((-41.0, -12.0), 3.0, -90.0, 90.0);
+            pen.line((-49.0, -15.0), (-41.0, -15.0));
+            pen.dashed_rect((-62.0, -24.0), (48.0, 28.0));
+            if pen.captions {
+                pen.text(
+                    (-45.0, -17.0),
+                    &format!("{opening_pct:.0} %"),
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::QuickExhaustValve => {
+            pen.rect((-10.0, -12.0), (10.0, 12.0));
+            pen.line((0.0, 30.0), (0.0, 12.0));
+            pen.line((0.0, -12.0), (0.0, -30.0));
+            pen.line((10.0, 0.0), (30.0, 0.0));
+            pen.circle((0.0, 3.0), 3.5);
+            pen.polyline(&[(-6.0, 9.0), (0.0, 6.5), (6.0, 9.0)]);
+            if open_ports.get(2).copied().unwrap_or(true) {
+                pen.triangle((30.0, -4.0), (30.0, 4.0), (36.0, 0.0), false);
+            }
+        }
+        ComponentKind::Silencer => {
+            pen.line((0.0, -10.0), (0.0, -6.0));
+            pen.rect((-5.0, -6.0), (5.0, 8.0));
+            for x in [-2.5, 0.0, 2.5] {
+                pen.thin_line((x, -4.0), (x, 6.0));
+            }
+        }
+        ComponentKind::Plug => {
+            pen.line((0.0, -10.0), (0.0, -3.0));
+            pen.filled_rect((-5.0, -3.0), (5.0, 0.0));
+        }
+        ComponentKind::FlowMeter => {
+            pen.line((0.0, 30.0), (0.0, 9.0));
+            pen.line((0.0, -9.0), (0.0, -30.0));
+            pen.circle((0.0, 0.0), 9.0);
+            pen.flow((0.0, 6.0), (0.0, -6.0));
+            if let PartView::Flow { l_min } = view {
+                pen.text(
+                    (12.0, 0.0),
+                    &format!("{l_min:.0} l/min"),
+                    7.5,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
         }
         ComponentKind::OneWayFlowControl { .. } => {
             pen.line((0.0, 30.0), (0.0, -30.0));
@@ -238,7 +345,7 @@ pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]
             pen.line((0.0, 30.0), (0.0, -30.0));
             throttle(pen, 0.0, true);
         }
-        ComponentKind::CheckValve => {
+        ComponentKind::CheckValve { .. } => {
             pen.line((0.0, 30.0), (0.0, 7.0));
             pen.line((0.0, -5.0), (0.0, -30.0));
             check(pen, 0.0, 0.0);
@@ -668,18 +775,26 @@ fn cylinder_marks(pen: &Pen, stroke_mm: f64, marks: &[Mark]) {
     }
 }
 
-fn cylinder(pen: &Pen, double: bool, pos: f32) {
-    pen.polyline(&[
-        (40.0, -2.5),
-        (40.0, -10.0),
-        (-40.0, -10.0),
-        (-40.0, 10.0),
-        (40.0, 10.0),
-        (40.0, 2.5),
-    ]);
+fn cylinder(pen: &Pen, double: bool, through_rod: bool, pos: f32) {
+    if through_rod {
+        pen.polyline(&[(-40.0, -2.5), (-40.0, -10.0), (40.0, -10.0), (40.0, -2.5)]);
+        pen.polyline(&[(-40.0, 2.5), (-40.0, 10.0), (40.0, 10.0), (40.0, 2.5)]);
+    } else {
+        pen.polyline(&[
+            (40.0, -2.5),
+            (40.0, -10.0),
+            (-40.0, -10.0),
+            (-40.0, 10.0),
+            (40.0, 10.0),
+            (40.0, 2.5),
+        ]);
+    }
     let px = -36.0 + 40.0 * pos;
     pen.filled_rect((px - 2.0, -9.0), (px + 2.0, 9.0));
     pen.rect((px + 2.0, -2.5), (px + 82.0, 2.5));
+    if through_rod {
+        pen.rect((px - 82.0 + 40.0, -2.5), (px - 2.0, 2.5));
+    }
     pen.thin_line((-30.0, 10.0), (-30.0, 20.0));
     if double {
         pen.thin_line((30.0, 10.0), (30.0, 20.0));
@@ -696,6 +811,136 @@ fn cylinder(pen: &Pen, double: bool, pos: f32) {
         }
         pts.push((x1, if n % 2 == 0 { h } else { -h }));
         pen.polyline(&pts);
+    }
+}
+
+/// End cushions: small blocks inside both end caps.
+fn cushions(pen: &Pen, on: bool) {
+    if on {
+        pen.rect((-39.0, -4.0), (-35.0, 4.0));
+        pen.rect((35.0, -6.0), (39.0, -3.0));
+        pen.rect((35.0, 3.0), (39.0, 6.0));
+    }
+}
+
+/// Adjustable spring for pressure valves, from (x, y0) upwards to y1.
+fn set_spring(pen: &Pen, x: f32, y0: f32, y1: f32) {
+    let n = 5;
+    let mut pts = vec![(x, y0)];
+    for i in 0..n {
+        let y = y0 + (y1 - y0) * (i as f32 + 0.5) / n as f32;
+        pts.push((x + if i % 2 == 0 { -3.5 } else { 3.5 }, y));
+    }
+    pts.push((x, y1));
+    pen.polyline(&pts);
+    pen.flow((x - 6.0, y0 - 1.0), (x + 6.0, y1 + 1.0));
+}
+
+/// Pressure regulator (relieving): flows 1 → 2, pilot from 2, adjustable spring.
+fn regulator(pen: &Pen, set_bar: f64, service_unit: bool) {
+    pen.line((0.0, 30.0), (0.0, 12.0));
+    pen.line((0.0, -12.0), (0.0, -30.0));
+    pen.rect((-12.0, -12.0), (12.0, 12.0));
+    pen.flow((-3.0, 12.0), (-3.0, -12.0));
+    // Pilot from the outlet to the bottom of the spool, spring on top.
+    pen.dashed((0.0, -20.0), (-18.0, -20.0));
+    pen.dashed((-18.0, -20.0), (-18.0, 6.0));
+    pen.dashed((-18.0, 6.0), (-12.0, 6.0));
+    set_spring(pen, 16.0, 10.0, -10.0);
+    pen.line((12.0, 0.0), (13.0, 0.0));
+    // Relief: vents the outlet side.
+    pen.thin_line((5.0, -12.0), (5.0, 5.0));
+    pen.triangle((2.0, 5.0), (8.0, 5.0), (5.0, 10.0), false);
+    if service_unit {
+        // Filter below, gauge on the side, all in one housing.
+        pen.polyline(&[
+            (0.0, 15.0),
+            (-6.0, 21.0),
+            (0.0, 27.0),
+            (6.0, 21.0),
+            (0.0, 15.0),
+        ]);
+        pen.dashed((-6.0, 21.0), (6.0, 21.0));
+        pen.circle((22.0, -20.0), 4.0);
+        pen.line((4.0, -20.0), (18.0, -20.0));
+        pen.dashed_rect((-21.0, -28.0), (27.0, 29.0));
+    }
+    if pen.captions {
+        pen.text(
+            (-21.0, -26.0),
+            &format!("{set_bar:.1} bar"),
+            7.0,
+            egui::Align2::RIGHT_TOP,
+            pen.color,
+        );
+    }
+}
+
+/// Pressure relief valve: normally closed, opened by inlet pressure against a spring.
+fn relief(pen: &Pen, set_bar: f64) {
+    pen.line((0.0, 30.0), (0.0, 10.0));
+    pen.rect((-10.0, -10.0), (10.0, 10.0));
+    pen.flow((4.0, 10.0), (4.0, -10.0));
+    pen.line((4.0, -10.0), (4.0, -10.0));
+    pen.thin_line((10.0, 0.0), (15.0, 0.0));
+    pen.triangle((15.0, -4.0), (15.0, 4.0), (20.0, 0.0), false);
+    pen.dashed((0.0, 20.0), (-14.0, 20.0));
+    pen.dashed((-14.0, 20.0), (-14.0, 6.0));
+    pen.dashed((-14.0, 6.0), (-10.0, 6.0));
+    set_spring(pen, 0.0, -10.0, -22.0);
+    if pen.captions {
+        pen.text(
+            (12.0, -14.0),
+            &format!("{set_bar:.1} bar"),
+            7.0,
+            egui::Align2::LEFT_CENTER,
+            pen.color,
+        );
+    }
+}
+
+/// Semi-rotary actuator: a swinging vane over `swing_deg`, ports A and B below.
+fn semi_rotary(pen: &Pen, swing_deg: f64, pos: f32) {
+    pen.circle((0.0, 0.0), 14.0);
+    pen.polyline(&[(-20.0, 30.0), (-20.0, 14.0), (-10.0, 10.0)]);
+    pen.polyline(&[(20.0, 30.0), (20.0, 14.0), (10.0, 10.0)]);
+    let half = (swing_deg as f32 / 2.0).to_radians();
+    // Range of the swing, measured from straight up.
+    let n = 16;
+    let pts: Vec<(f32, f32)> = (0..=n)
+        .map(|i| {
+            let a = -half + 2.0 * half * i as f32 / n as f32;
+            (17.0 * a.sin(), -17.0 * a.cos())
+        })
+        .collect();
+    pen.polyline(&pts);
+    let a = -half + 2.0 * half * pos;
+    pen.line((0.0, 0.0), (12.0 * a.sin(), -12.0 * a.cos()));
+    pen.dot((0.0, 0.0), 2.0);
+}
+
+/// Air motor: circle with inward triangles (reversible), shaft and a turning mark.
+fn air_motor(pen: &Pen, view: PartView) {
+    pen.circle((0.0, 0.0), 14.0);
+    pen.triangle((0.0, -8.0), (-4.0, -14.0), (4.0, -14.0), false);
+    pen.triangle((0.0, 8.0), (-4.0, 14.0), (4.0, 14.0), false);
+    pen.polyline(&[(-20.0, 30.0), (-20.0, 14.0), (-10.0, 10.0)]);
+    pen.polyline(&[(20.0, 30.0), (20.0, 14.0), (10.0, 10.0)]);
+    pen.line((14.0, -2.0), (24.0, -2.0));
+    pen.line((14.0, 2.0), (24.0, 2.0));
+    if let PartView::Motor { rpm, angle } = view {
+        let a = angle as f32;
+        pen.line(
+            (6.0 * a.cos(), 6.0 * a.sin()),
+            (11.0 * a.cos(), 11.0 * a.sin()),
+        );
+        pen.text(
+            (0.0, -17.0),
+            &format!("{rpm:.0} rpm"),
+            7.0,
+            egui::Align2::CENTER_BOTTOM,
+            pen.color,
+        );
     }
 }
 

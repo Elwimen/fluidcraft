@@ -68,7 +68,7 @@ fn single_acting() -> Document {
     let mut b = Builder::new("Direct control of a single-acting cylinder");
     let cyl = b.add(ComponentKind::single_acting(50.0), 230.0, 80.0);
     let valve = b.valve(ValveSpec::push_button(Ways::W32), 190.0, 180.0);
-    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 200.0, 260.0);
+    let supply = b.add(ComponentKind::supply(6.0), 200.0, 260.0);
     b.wire(supply, 0, valve, 0);
     b.wire(valve, 1, cyl, 0);
     b.doc
@@ -76,17 +76,7 @@ fn single_acting() -> Document {
 
 fn double_acting_speed() -> Document {
     let mut b = Builder::new("Double-acting cylinder, lever valve, meter-out speed control");
-    let cyl = b.add(
-        ComponentKind::DoubleActingCylinder {
-            bore_mm: 25.0,
-            rod_mm: 10.0,
-            stroke_mm: 100.0,
-            load_kg: 1.0,
-            marks: Vec::new(),
-        },
-        300.0,
-        80.0,
-    );
+    let cyl = b.add(ComponentKind::cylinder(25.0, 10.0, 100.0, 1.0), 300.0, 80.0);
     let flow_a = b.add(
         ComponentKind::OneWayFlowControl { opening_pct: 25.0 },
         270.0,
@@ -98,7 +88,7 @@ fn double_acting_speed() -> Document {
         160.0,
     );
     let valve = b.valve(ValveSpec::lever_detent(Ways::W52), 280.0, 260.0);
-    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 300.0, 340.0);
+    let supply = b.add(ComponentKind::supply(6.0), 300.0, 340.0);
     let gauge = b.add(ComponentKind::PressureGauge, 380.0, 100.0);
     b.wire(supply, 0, valve, 0);
     b.wire(valve, 3, flow_a, 0); // 4 -> flow control A
@@ -116,7 +106,7 @@ fn memory_valve() -> Document {
     let start = b.valve(ValveSpec::push_button(Ways::W32), 130.0, 300.0);
     let stop = b.valve(ValveSpec::push_button(Ways::W32), 470.0, 300.0);
     let junction = b.add(ComponentKind::Junction, 310.0, 360.0);
-    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 310.0, 420.0);
+    let supply = b.add(ComponentKind::supply(6.0), 310.0, 420.0);
     b.label(start, "Start");
     b.label(stop, "Stop");
     b.wire(supply, 0, junction, 0);
@@ -139,7 +129,7 @@ fn and_or_logic() -> Document {
     let right = b.valve(ValveSpec::push_button(Ways::W32), 270.0, 320.0);
     let jog = b.valve(ValveSpec::push_button(Ways::W32), 420.0, 320.0);
     let junction = b.add(ComponentKind::Junction, 280.0, 400.0);
-    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 280.0, 460.0);
+    let supply = b.add(ComponentKind::supply(6.0), 280.0, 460.0);
     b.label(left, "Left hand");
     b.label(right, "Right hand");
     b.label(jog, "Setup");
@@ -155,26 +145,34 @@ fn and_or_logic() -> Document {
     b.doc
 }
 
+/// Give a cylinder marks `<name>-` (retracted) and `<name>+` (extended).
+fn with_end_marks(mut kind: ComponentKind, name: &str) -> ComponentKind {
+    if let ComponentKind::DoubleActingCylinder {
+        marks, stroke_mm, ..
+    }
+    | ComponentKind::SingleActingCylinder {
+        marks, stroke_mm, ..
+    } = &mut kind
+    {
+        *marks = vec![
+            Mark {
+                label: format!("{name}-"),
+                position_mm: 0.0,
+            },
+            Mark {
+                label: format!("{name}+"),
+                position_mm: *stroke_mm,
+            },
+        ];
+    }
+    kind
+}
+
 /// Continuous back-and-forth: roller valves at both stroke ends switch a memory valve.
 fn reciprocation() -> Document {
     let mut b = Builder::new("Automatic reciprocation with roller limit valves");
     let cyl = b.add(
-        ComponentKind::DoubleActingCylinder {
-            bore_mm: 20.0,
-            rod_mm: 8.0,
-            stroke_mm: 100.0,
-            load_kg: 0.5,
-            marks: vec![
-                Mark {
-                    label: "A1-".into(),
-                    position_mm: 0.0,
-                },
-                Mark {
-                    label: "A1+".into(),
-                    position_mm: 100.0,
-                },
-            ],
-        },
+        with_end_marks(ComponentKind::double_acting(100.0), "A1"),
         300.0,
         60.0,
     );
@@ -188,7 +186,7 @@ fn reciprocation() -> Document {
     let front = b.valve(ValveSpec::roller(Ways::W32, "A1+"), 480.0, 330.0);
     let start = b.valve(ValveSpec::lever_detent(Ways::W32), 150.0, 430.0);
     let junction = b.add(ComponentKind::Junction, 310.0, 500.0);
-    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 310.0, 560.0);
+    let supply = b.add(ComponentKind::supply(6.0), 310.0, 560.0);
     b.label(back, "S1");
     b.label(front, "S2");
     b.label(start, "Start");
@@ -254,7 +252,7 @@ fn electro_start_stop() -> Document {
     // Air side
     let cyl = b.add(ComponentKind::double_acting(100.0), 470.0, 120.0);
     let valve = b.valve(ValveSpec::solenoid(Ways::W52, "Y1"), 450.0, 250.0);
-    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 470.0, 340.0);
+    let supply = b.add(ComponentKind::supply(6.0), 470.0, 340.0);
     b.wire(supply, 0, valve, 0);
     b.wire(valve, 3, cyl, 0); // 4 -> A
     b.wire(valve, 1, cyl, 1); // 2 -> B
@@ -276,8 +274,8 @@ fn reservoir_delay() -> Document {
         2,
     );
     let lever = b.valve(ValveSpec::lever_detent(Ways::W32), 150.0, 470.0);
-    let supply = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 160.0, 560.0);
-    let supply2 = b.add(ComponentKind::AirSupply { pressure_bar: 6.0 }, 300.0, 260.0);
+    let supply = b.add(ComponentKind::supply(6.0), 160.0, 560.0);
+    let supply2 = b.add(ComponentKind::supply(6.0), 300.0, 260.0);
     b.label(lever, "Start");
     b.wire(supply, 0, lever, 0);
     b.wire(lever, 1, flow, 1);
@@ -286,6 +284,27 @@ fn reservoir_delay() -> Document {
     b.wire(tank, 1, gauge, 0);
     b.wire(supply2, 0, main, 0);
     b.wire(main, 1, cyl, 0);
+    b.doc
+}
+
+/// Every library component on one sheet, by category.
+fn overview() -> Document {
+    let mut b = Builder::new("Component overview");
+    let (mut x, mut y) = (0.0_f32, 0.0_f32);
+    let mut category = "";
+    for entry in ComponentKind::library() {
+        if entry.category != category {
+            category = entry.category;
+            x = 0.0;
+            y += if y == 0.0 { 60.0 } else { 140.0 };
+        } else if x >= 900.0 {
+            x = 0.0;
+            y += 120.0;
+        }
+        let id = b.add(entry.kind, x + 80.0, y);
+        b.label(id, entry.name);
+        x += 170.0;
+    }
     b.doc
 }
 
@@ -299,5 +318,6 @@ pub fn all() -> Vec<(&'static str, Document)> {
         ("Automatic reciprocation", reciprocation()),
         ("Electro-pneumatic start / stop", electro_start_stop()),
         ("Time delay with a reservoir", reservoir_delay()),
+        ("Component overview", overview()),
     ]
 }

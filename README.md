@@ -46,6 +46,11 @@ circuit is kept in the browser's local storage between visits.
   switch), pressure switches, relay coils with on / off delay (timer relays), valve
   solenoid coils (`Y1`, operating valves whose actuator is *Solenoid Y1*) and lamps. Wires
   at +24 V turn red; a short circuit is reported. Air and electrical lines never mix.
+- **Pressure and flow valves:** relieving pressure regulator and air service unit, relief
+  valve, sequence valve, time-delay valve (NC / NO), quick-exhaust valve, piloted check
+  valve, silencer, blanking plug and flow meter. Actuators include cylinders with end
+  cushions, external force and through rod, a semi-rotary actuator and an air motor.
+  File ▸ Examples ▸ *Component overview* shows the whole library.
 - **Air reservoir** (a volume) and **tube** (length and bore: a long or capillary line
   that delays and smooths pressure changes).
 - **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a

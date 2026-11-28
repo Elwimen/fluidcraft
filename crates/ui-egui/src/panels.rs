@@ -308,6 +308,16 @@ impl FluidApp {
                             ui.label(format!("{bar:.2} bar"));
                             ui.end_row();
                         }
+                        PartView::Flow { l_min } => {
+                            ui.label(name);
+                            ui.label(format!("{l_min:.1} l/min"));
+                            ui.end_row();
+                        }
+                        PartView::Motor { rpm, .. } => {
+                            ui.label(name);
+                            ui.label(format!("{rpm:.0} rpm"));
+                            ui.end_row();
+                        }
                         PartView::Contact { closed } => {
                             ui.label(name);
                             ui.label(if closed { "closed" } else { "open" });
@@ -401,6 +411,50 @@ fn label_picker(ui: &mut Ui, value: &mut String, known: &[String], hint: &str) -
         .on_hover_text(format!("Pick a {hint}"));
     }
     changed
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).small().weak());
+}
+
+/// Cushioning and external force; also used for live settings.
+fn cylinder_options(
+    ui: &mut Ui,
+    o: &mut fluidcraft_model::CylinderOptions,
+    stroke_mm: f64,
+) -> bool {
+    let mut c = number(
+        ui,
+        "End cushions",
+        &mut o.cushion_mm,
+        0.0..=(stroke_mm / 2.0).max(0.0),
+        " mm",
+    );
+    if o.cushion_mm > 0.0 {
+        c |= slider_pct(ui, &mut o.cushion_pct, "Cushion opening %");
+    }
+    c |= number(
+        ui,
+        "Force against extension",
+        &mut o.force_n,
+        -100_000.0..=100_000.0,
+        " N",
+    );
+    c
+}
+
+fn live_options(ui: &mut Ui, o: &mut fluidcraft_model::CylinderOptions) -> bool {
+    let mut c = number(
+        ui,
+        "Force against extension",
+        &mut o.force_n,
+        -100_000.0..=100_000.0,
+        " N",
+    );
+    if o.cushion_mm > 0.0 {
+        c |= slider_pct(ui, &mut o.cushion_pct, "Cushion opening %");
+    }
+    c
 }
 
 fn slider_pct(ui: &mut Ui, v: &mut f64, text: &str) -> bool {
@@ -497,6 +551,23 @@ fn valve_editor(ui: &mut Ui, v: &mut ValveSpec, cx: &EditContext) -> bool {
         .checkbox(&mut v.detent, "Detent")
         .on_hover_text("Manual actuators latch: each click moves the valve and it stays there.")
         .changed();
+    ui.add_space(4.0);
+    changed |= number(
+        ui,
+        "Nominal flow",
+        &mut v.flow_l_min,
+        1.0..=50_000.0,
+        " l/min",
+    );
+    if v.has_left_pilot() || v.has_right_pilot() {
+        changed |= number(
+            ui,
+            "Pilot switches at",
+            &mut v.pilot_bar,
+            0.2..=12.0,
+            " bar",
+        );
+    }
     changed |= exhaust_editor(ui, v);
     changed
 }
@@ -547,29 +618,71 @@ fn exhaust_editor(ui: &mut Ui, v: &mut ValveSpec) -> bool {
 /// The settings that can change while the simulation runs. Returns true if any changed.
 fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
     match kind {
-        ComponentKind::AirSupply { pressure_bar } => {
-            number(ui, "Pressure", pressure_bar, 0.0..=16.0, " bar")
+        ComponentKind::AirSupply {
+            pressure_bar,
+            flow_l_min,
+        } => {
+            let mut c = number(ui, "Pressure", pressure_bar, 0.0..=16.0, " bar");
+            c |= number(ui, "Delivery", flow_l_min, 1.0..=100_000.0, " l/min");
+            c
+        }
+        ComponentKind::PressureRegulator { set_bar, .. }
+        | ComponentKind::PressureReliefValve { set_bar } => {
+            number(ui, "Set pressure", set_bar, 0.0..=16.0, " bar")
+        }
+        ComponentKind::TimeDelayValve { opening_pct, .. } => {
+            slider_pct(ui, opening_pct, "Throttle opening %")
+        }
+        ComponentKind::PilotedCheckValve { pilot_bar, .. } => {
+            number(ui, "Pilot pressure", pilot_bar, 0.2..=12.0, " bar")
+        }
+        ComponentKind::AirMotor { load_nm, .. } => {
+            number(ui, "Load torque", load_nm, 0.0..=100_000.0, " N·m")
         }
         ComponentKind::Throttle { opening_pct }
         | ComponentKind::OneWayFlowControl { opening_pct } => {
             slider_pct(ui, opening_pct, "Opening %")
         }
         ComponentKind::Valve(v) => {
-            let changed = exhaust_editor(ui, v);
+            let mut changed = number(
+                ui,
+                "Nominal flow",
+                &mut v.flow_l_min,
+                1.0..=50_000.0,
+                " l/min",
+            );
+            if v.has_left_pilot() || v.has_right_pilot() {
+                changed |= number(
+                    ui,
+                    "Pilot switches at",
+                    &mut v.pilot_bar,
+                    0.2..=12.0,
+                    " bar",
+                );
+            }
+            changed |= exhaust_editor(ui, v);
             if v.exhaust_port_count() == 0 {
                 ui.label(egui::RichText::new("Nothing to adjust while simulating.").weak());
             }
             changed
         }
         ComponentKind::SingleActingCylinder {
-            load_kg, spring_n, ..
+            load_kg,
+            spring_n,
+            options,
+            ..
         } => {
             let mut c = number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
             c |= number(ui, "Spring (retracted)", spring_n, 0.0..=10_000.0, " N");
+            c |= live_options(ui, options);
             c
         }
-        ComponentKind::DoubleActingCylinder { load_kg, .. } => {
-            number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg")
+        ComponentKind::DoubleActingCylinder {
+            load_kg, options, ..
+        } => {
+            let mut c = number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            c |= live_options(ui, options);
+            c
         }
         ComponentKind::PressureSwitch { threshold_bar, .. } => {
             number(ui, "Switching pressure", threshold_bar, 0.05..=16.0, " bar")
@@ -582,11 +695,16 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
             c |= number(ui, "Off delay", off_delay_s, 0.0..=3600.0, " s");
             c
         }
-        ComponentKind::CheckValve
+        ComponentKind::CheckValve { .. }
         | ComponentKind::ShuttleValve
         | ComponentKind::TwoPressureValve
         | ComponentKind::PressureGauge
         | ComponentKind::Junction
+        | ComponentKind::QuickExhaustValve
+        | ComponentKind::Silencer
+        | ComponentKind::Plug
+        | ComponentKind::FlowMeter
+        | ComponentKind::SemiRotaryActuator { .. }
         | ComponentKind::Reservoir { .. }
         | ComponentKind::Tube { .. }
         | ComponentKind::ElectricSupply
@@ -669,10 +787,127 @@ fn marks_editor(ui: &mut Ui, marks: &mut Vec<Mark>, stroke_mm: f64, cx: &EditCon
 /// Parameter editor for one component kind. Returns true if anything changed.
 fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
     match kind {
-        ComponentKind::AirSupply { pressure_bar } => {
-            number(ui, "Pressure", pressure_bar, 0.0..=16.0, " bar")
+        ComponentKind::AirSupply {
+            pressure_bar,
+            flow_l_min,
+        } => {
+            let mut c = number(ui, "Pressure", pressure_bar, 0.0..=16.0, " bar");
+            c |= number(ui, "Delivery", flow_l_min, 1.0..=100_000.0, " l/min");
+            hint(
+                ui,
+                "What the compressor can deliver; a small one slows big cylinders.",
+            );
+            c
         }
         ComponentKind::Valve(v) => valve_editor(ui, v, cx),
+        ComponentKind::CheckValve { crack_bar } => {
+            let c = number(ui, "Opening pressure", crack_bar, 0.0..=10.0, " bar");
+            hint(ui, "Passes flow from port 1 to port 2 only.");
+            c
+        }
+        ComponentKind::PilotedCheckValve {
+            crack_bar,
+            pilot_bar,
+        } => {
+            let mut c = number(ui, "Opening pressure", crack_bar, 0.0..=10.0, " bar");
+            c |= number(ui, "Pilot pressure", pilot_bar, 0.2..=12.0, " bar");
+            hint(
+                ui,
+                "Passes 1 → 2; a pilot signal at 21 also opens it 2 → 1.",
+            );
+            c
+        }
+        ComponentKind::PressureRegulator {
+            set_bar,
+            service_unit,
+        } => {
+            let mut c = number(ui, "Set pressure", set_bar, 0.0..=16.0, " bar");
+            c |= ui
+                .checkbox(service_unit, "Air service unit (filter, regulator, gauge)")
+                .changed();
+            hint(
+                ui,
+                "Holds port 2 at the set pressure and vents it if pushed above.",
+            );
+            c
+        }
+        ComponentKind::PressureReliefValve { set_bar } => {
+            let c = number(ui, "Opening pressure", set_bar, 0.0..=16.0, " bar");
+            hint(ui, "Vents port 1 to atmosphere above the opening pressure.");
+            c
+        }
+        ComponentKind::TimeDelayValve {
+            normally_open,
+            opening_pct,
+        } => {
+            let mut c = ui.checkbox(normally_open, "Normally open").changed();
+            c |= slider_pct(ui, opening_pct, "Throttle opening %");
+            hint(
+                ui,
+                "A signal at 12 fills a small reservoir through the throttle; the valve \
+                 switches at 3 bar. Smaller opening, longer delay.",
+            );
+            c
+        }
+        ComponentKind::QuickExhaustValve => {
+            hint(
+                ui,
+                "Supply passes 1 → 2; when 1 drops, 2 exhausts straight out of 3.",
+            );
+            false
+        }
+        ComponentKind::Silencer => {
+            hint(
+                ui,
+                "Exhaust silencer: slightly restricts the flow to atmosphere.",
+            );
+            false
+        }
+        ComponentKind::Plug => {
+            hint(ui, "Closes the port it is connected to.");
+            false
+        }
+        ComponentKind::FlowMeter => {
+            hint(
+                ui,
+                "Shows the flow from 1 to 2 while simulating (l/min, standard air).",
+            );
+            false
+        }
+        ComponentKind::SemiRotaryActuator {
+            swing_deg,
+            displacement_cm3,
+            inertia_kgcm2,
+        } => {
+            let mut c = number(ui, "Swing", swing_deg, 10.0..=360.0, " °");
+            c |= number(
+                ui,
+                "Displacement",
+                displacement_cm3,
+                0.1..=100_000.0,
+                " cm³",
+            );
+            c |= number(ui, "Load inertia", inertia_kgcm2, 0.0..=1.0e7, " kg·cm²");
+            c
+        }
+        ComponentKind::AirMotor {
+            displacement_cm3,
+            load_nm,
+        } => {
+            let mut c = number(
+                ui,
+                "Displacement",
+                displacement_cm3,
+                0.1..=100_000.0,
+                " cm³/rev",
+            );
+            c |= number(ui, "Load torque", load_nm, 0.0..=100_000.0, " N·m");
+            hint(
+                ui,
+                "Reversible: air in at A turns it one way, in at B the other.",
+            );
+            c
+        }
         ComponentKind::SingleActingCylinder {
             bore_mm,
             rod_mm,
@@ -680,6 +915,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             load_kg,
             spring_n,
             marks,
+            options,
         } => {
             let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
             let max_rod = (*bore_mm - 1.0).max(1.0);
@@ -687,6 +923,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
             c |= number(ui, "Spring (retracted)", spring_n, 0.0..=10_000.0, " N");
+            c |= cylinder_options(ui, options, *stroke_mm);
             c |= marks_editor(ui, marks, *stroke_mm, cx);
             c
         }
@@ -696,12 +933,18 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             stroke_mm,
             load_kg,
             marks,
+            options,
+            through_rod,
         } => {
             let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
             let max_rod = (*bore_mm - 1.0).max(1.0);
             c |= number(ui, "Rod", rod_mm, 1.0..=max_rod, " mm");
             c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            c |= ui
+                .checkbox(through_rod, "Through rod (equal areas)")
+                .changed();
+            c |= cylinder_options(ui, options, *stroke_mm);
             c |= marks_editor(ui, marks, *stroke_mm, cx);
             c
         }
@@ -717,10 +960,6 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             c
         }
         ComponentKind::Throttle { opening_pct } => slider_pct(ui, opening_pct, "Opening %"),
-        ComponentKind::CheckValve => {
-            ui.label("Passes flow from port 1 to port 2 only.");
-            false
-        }
         ComponentKind::ShuttleValve => {
             ui.label("Output 2 gets the higher of the two inputs (OR).");
             false

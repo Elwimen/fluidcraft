@@ -203,6 +203,24 @@ pub struct ValveSpec {
     /// One entry per exhaust port, in port order (3, then 5). Missing entries are plain.
     #[serde(default)]
     pub exhausts: Vec<Exhaust>,
+    /// Standard nominal flow, l/min (ANR) at 6 bar inlet and 1 bar pressure drop.
+    #[serde(default = "default_flow")]
+    pub flow_l_min: f64,
+    /// Gauge pressure at which a pilot signal switches the valve, bar. Set it higher and a
+    /// pilot valve becomes a pressure sequence valve.
+    #[serde(default = "default_pilot_bar")]
+    pub pilot_bar: f64,
+}
+
+pub const DEFAULT_FLOW_L_MIN: f64 = 200.0;
+pub const DEFAULT_PILOT_BAR: f64 = 1.8;
+
+fn default_flow() -> f64 {
+    DEFAULT_FLOW_L_MIN
+}
+
+fn default_pilot_bar() -> f64 {
+    DEFAULT_PILOT_BAR
 }
 
 fn port(name: &'static str, x: f32, y: f32, role: PortRole) -> PortDef {
@@ -223,7 +241,16 @@ impl ValveSpec {
             right,
             detent: false,
             exhausts: Vec::new(),
+            flow_l_min: DEFAULT_FLOW_L_MIN,
+            pilot_bar: DEFAULT_PILOT_BAR,
         }
+    }
+
+    /// 3/2 pressure sequence valve: switches when the pilot reaches `bar`.
+    pub fn sequence(bar: f64) -> Self {
+        let mut v = Self::pilot(Ways::W32);
+        v.pilot_bar = bar;
+        v
     }
 
     pub fn push_button(ways: Ways) -> Self {
@@ -409,6 +436,12 @@ impl ValveSpec {
                 reason: reason.into(),
             })
         };
+        if !(self.flow_l_min.is_finite() && (1.0..=50_000.0).contains(&self.flow_l_min)) {
+            return bad("flow_l_min", "nominal flow must be 1..=50000 l/min");
+        }
+        if !(self.pilot_bar.is_finite() && (0.2..=12.0).contains(&self.pilot_bar)) {
+            return bad("pilot_bar", "pilot switching pressure must be 0.2..=12 bar");
+        }
         for side in [&self.left, &self.right] {
             if side.len() > MAX_ACTUATORS_PER_SIDE {
                 return bad("actuators", "at most 3 per side");

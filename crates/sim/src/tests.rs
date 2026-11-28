@@ -32,7 +32,7 @@ impl Bench {
     }
 
     fn supply(&mut self) -> ComponentId {
-        self.add(ComponentKind::AirSupply { pressure_bar: 6.0 })
+        self.add(ComponentKind::supply(6.0))
     }
 
     fn connect(&mut self, a: ComponentId, pa: usize, b: ComponentId, pb: usize) {
@@ -309,13 +309,7 @@ fn closed_centre_stops_the_cylinder_mid_stroke() {
     );
     spec.centre = Centre::Closed;
     let v = b.valve(spec);
-    let c = b.add(ComponentKind::DoubleActingCylinder {
-        bore_mm: 20.0,
-        rod_mm: 8.0,
-        stroke_mm: 300.0,
-        load_kg: 0.5,
-        marks: Vec::new(),
-    });
+    let c = b.add(ComponentKind::cylinder(20.0, 8.0, 300.0, 0.5));
     let f = b.add(ComponentKind::OneWayFlowControl { opening_pct: 5.0 });
     b.connect(s, 0, v, 0);
     b.connect(v, 3, c, 0);
@@ -457,7 +451,7 @@ fn throttle_and_exhaust_fittings_retune_live() {
     assert!(held > 0.05 && held < 0.5, "stops part-way: {held}");
     assert!((position(&sim, c) - held).abs() < 0.01, "and stays");
     // Wrong kind or invalid values are refused.
-    assert!(!sim.retune(f, &ComponentKind::AirSupply { pressure_bar: 6.0 }));
+    assert!(!sim.retune(f, &ComponentKind::supply(6.0)));
     assert!(!sim.retune(
         f,
         &ComponentKind::Throttle {
@@ -479,7 +473,7 @@ fn supply_pressure_changes_live_and_valves_can_be_set_while_paused() {
     b.connect(v, 1, c, 1);
     let mut sim = b.sim();
     run(&mut sim, 0.3);
-    assert!(sim.retune(s, &ComponentKind::AirSupply { pressure_bar: 3.0 }));
+    assert!(sim.retune(s, &ComponentKind::supply(3.0)));
     run(&mut sim, 0.3);
     assert!((gauge(&sim, g) - 3.0).abs() < 0.05, "{}", gauge(&sim, g));
     // No pilot signals: the memory valve stays wherever it is put.
@@ -745,4 +739,292 @@ fn a_long_thin_tube_delays_and_smooths_a_signal() {
     let long = rise_time(20.0);
     assert!(short.is_finite() && long.is_finite(), "{short} {long}");
     assert!(long > 5.0 * short, "short {short} s, long {long} s");
+}
+
+fn flow(sim: &Simulation, id: ComponentId) -> f64 {
+    match sim.view(id) {
+        PartView::Flow { l_min } => l_min,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn regulator_holds_its_set_pressure_and_relieves_above_it() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let r = b.add(ComponentKind::PressureRegulator {
+        set_bar: 3.0,
+        service_unit: false,
+    });
+    let g = b.add(ComponentKind::PressureGauge);
+    b.connect(s, 0, r, 0);
+    b.connect(r, 1, g, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.5);
+    assert!((gauge(&sim, g) - 3.0).abs() < 0.25, "{}", gauge(&sim, g));
+    // Turn it down while running: the outlet vents down to the new setting.
+    assert!(sim.retune(
+        r,
+        &ComponentKind::PressureRegulator {
+            set_bar: 1.5,
+            service_unit: false
+        }
+    ));
+    run(&mut sim, 1.0);
+    assert!((gauge(&sim, g) - 1.5).abs() < 0.3, "{}", gauge(&sim, g));
+}
+
+#[test]
+fn relief_valve_caps_the_pressure() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let relief = b.add(ComponentKind::PressureReliefValve { set_bar: 4.0 });
+    let throttle = b.add(ComponentKind::Throttle { opening_pct: 20.0 });
+    let g = b.add(ComponentKind::PressureGauge);
+    b.connect(s, 0, throttle, 0);
+    b.connect(throttle, 1, g, 0);
+    b.connect(throttle, 1, relief, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 1.0);
+    let p = gauge(&sim, g);
+    assert!(p > 3.8 && p < 4.6, "{p}");
+    assert!(sim.leak_l_per_min() < 0.1, "relief venting is not a leak");
+}
+
+#[test]
+fn time_delay_valve_switches_later_with_a_smaller_opening() {
+    let switch_time = |opening_pct: f64| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let delay = b.add(ComponentKind::TimeDelayValve {
+            normally_open: false,
+            opening_pct,
+        });
+        let g = b.add(ComponentKind::PressureGauge);
+        b.connect(s, 0, delay, 0);
+        b.connect(s, 0, delay, 3); // signal at 12
+        b.connect(delay, 1, g, 0);
+        let mut sim = b.sim();
+        time_until(&mut sim, 60.0, |s| gauge(s, g) > 3.0)
+    };
+    let fast = switch_time(100.0);
+    let slow = switch_time(10.0);
+    assert!(fast > 0.1 && fast.is_finite(), "{fast}");
+    assert!(
+        slow > 5.0 * fast && slow.is_finite(),
+        "fast {fast} slow {slow}"
+    );
+}
+
+#[test]
+fn quick_exhaust_valve_speeds_up_the_return() {
+    let retract = |quick: bool| {
+        let mut b = Bench::new();
+        let s = b.supply();
+        let v = b.valve(ValveSpec::push_button(Ways::W32));
+        let c = b.add(ComponentKind::single_acting(50.0));
+        let t = b.add(ComponentKind::Throttle { opening_pct: 15.0 });
+        b.connect(s, 0, v, 0);
+        b.connect(v, 1, t, 0);
+        if quick {
+            let q = b.add(ComponentKind::QuickExhaustValve);
+            b.connect(t, 1, q, 0);
+            b.connect(q, 1, c, 0);
+        } else {
+            b.connect(t, 1, c, 0);
+        }
+        let mut sim = b.sim();
+        sim.set_pressed(v, true, true);
+        time_until(&mut sim, 5.0, |s| position(s, c) >= 1.0);
+        run(&mut sim, 0.5);
+        sim.set_pressed(v, true, false);
+        time_until(&mut sim, 10.0, |s| position(s, c) <= 0.0)
+    };
+    let slow = retract(false);
+    let quick = retract(true);
+    assert!(slow.is_finite() && quick.is_finite(), "{slow} {quick}");
+    assert!(quick * 1.5 < slow, "quick {quick} s vs {slow} s");
+}
+
+#[test]
+fn piloted_check_valve_holds_the_cylinder_until_piloted() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::push_button(Ways::W32));
+    let pilot = b.valve(ValveSpec::push_button(Ways::W32));
+    let check = b.add(ComponentKind::PilotedCheckValve {
+        crack_bar: 0.1,
+        pilot_bar: 1.8,
+    });
+    let c = b.add(ComponentKind::single_acting(50.0));
+    b.connect(s, 0, v, 0);
+    b.connect(v, 1, check, 0);
+    b.connect(check, 1, c, 0);
+    b.connect(s, 0, pilot, 0);
+    b.connect(pilot, 1, check, 2);
+    let mut sim = b.sim();
+    sim.set_pressed(v, true, true);
+    time_until(&mut sim, 3.0, |s| position(s, c) >= 1.0);
+    sim.set_pressed(v, true, false);
+    run(&mut sim, 1.0);
+    assert_eq!(position(&sim, c), 1.0, "the check valve traps the air");
+    sim.set_pressed(pilot, true, true);
+    let t = time_until(&mut sim, 3.0, |s| position(s, c) <= 0.0);
+    assert!(t.is_finite(), "the pilot opens it and the spring retracts");
+}
+
+/// Speed just before the piston reaches the end, and the time to get there.
+fn impact(cushion_mm: f64, force_n: f64) -> (f64, f64) {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::lever_detent(Ways::W52));
+    let mut kind = ComponentKind::cylinder(20.0, 8.0, 100.0, 2.0);
+    if let ComponentKind::DoubleActingCylinder { options, .. } = &mut kind {
+        options.cushion_mm = cushion_mm;
+        options.cushion_pct = 5.0;
+        options.force_n = force_n;
+    }
+    let c = b.add(kind);
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, c, 0);
+    b.connect(v, 1, c, 1);
+    let mut sim = b.sim();
+    run(&mut sim, 0.3);
+    click(&mut sim, v);
+    let start = sim.time();
+    let mut last = 0.0;
+    for _ in 0..50_000 {
+        sim.advance(0.0002);
+        if let PartView::Cylinder { position, speed } = sim.view(c) {
+            if position >= 1.0 {
+                break;
+            }
+            last = speed;
+        }
+    }
+    (last, sim.time() - start)
+}
+
+#[test]
+fn cushioning_softens_the_impact_and_force_slows_extension() {
+    let (plain_speed, plain_time) = impact(0.0, 0.0);
+    let (cushioned_speed, _) = impact(30.0, 0.0);
+    assert!(plain_speed > 1.0, "{plain_speed}");
+    assert!(
+        cushioned_speed < 0.3 * plain_speed,
+        "impact: plain {plain_speed} m/s, cushioned {cushioned_speed} m/s"
+    );
+    let (_, loaded_time) = impact(0.0, 120.0);
+    assert!(
+        loaded_time > 1.2 * plain_time,
+        "plain {plain_time} s, 120 N against {loaded_time} s"
+    );
+}
+
+#[test]
+fn through_rod_cylinder_has_equal_force_both_ways() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::lever_detent(Ways::W52));
+    let mut kind = ComponentKind::cylinder(20.0, 8.0, 100.0, 0.5);
+    if let ComponentKind::DoubleActingCylinder { through_rod, .. } = &mut kind {
+        *through_rod = true;
+    }
+    let c = b.add(kind);
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, c, 0);
+    b.connect(v, 1, c, 1);
+    let mut sim = b.sim();
+    run(&mut sim, 0.3);
+    click(&mut sim, v);
+    let out = time_until(&mut sim, 5.0, |s| position(s, c) >= 1.0);
+    click(&mut sim, v);
+    let back = time_until(&mut sim, 5.0, |s| position(s, c) <= 0.0);
+    assert!(out.is_finite() && back.is_finite());
+    assert!(
+        (out - back).abs() < 0.25 * out.max(back),
+        "out {out} back {back}"
+    );
+}
+
+#[test]
+fn semi_rotary_actuator_swings_and_air_motor_turns() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::lever_detent(Ways::W52));
+    let swing = b.add(ComponentKind::SemiRotaryActuator {
+        swing_deg: 180.0,
+        displacement_cm3: 20.0,
+        inertia_kgcm2: 5.0,
+    });
+    let motor_valve = b.valve(ValveSpec::push_button(Ways::W32));
+    let motor = b.add(ComponentKind::AirMotor {
+        displacement_cm3: 10.0,
+        load_nm: 0.1,
+    });
+    let meter = b.add(ComponentKind::FlowMeter);
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, swing, 0);
+    b.connect(v, 1, swing, 1);
+    b.connect(s, 0, motor_valve, 0);
+    b.connect(motor_valve, 1, meter, 0);
+    b.connect(meter, 1, motor, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.3);
+    click(&mut sim, v);
+    let t = time_until(&mut sim, 5.0, |s| position(s, swing) >= 1.0);
+    assert!(t.is_finite(), "swings to the end");
+    sim.set_pressed(motor_valve, true, true);
+    run(&mut sim, 1.0);
+    let PartView::Motor { rpm, .. } = sim.view(motor) else {
+        panic!()
+    };
+    assert!(rpm > 100.0, "{rpm} rpm");
+    assert!(flow(&sim, meter) > 10.0, "{} l/min", flow(&sim, meter));
+    sim.set_pressed(motor_valve, true, false);
+    run(&mut sim, 3.0);
+    let PartView::Motor { rpm, .. } = sim.view(motor) else {
+        panic!()
+    };
+    assert!(rpm.abs() < 1.0, "stops: {rpm}");
+}
+
+#[test]
+fn a_small_compressor_slows_the_cylinder() {
+    let extend = |flow_l_min: f64| {
+        let mut b = Bench::new();
+        let s = b.add(ComponentKind::AirSupply {
+            pressure_bar: 6.0,
+            flow_l_min,
+        });
+        let v = b.valve(ValveSpec::lever_detent(Ways::W52));
+        let c = b.add(ComponentKind::cylinder(50.0, 20.0, 200.0, 1.0));
+        b.connect(s, 0, v, 0);
+        b.connect(v, 3, c, 0);
+        b.connect(v, 1, c, 1);
+        let mut sim = b.sim();
+        run(&mut sim, 1.0);
+        click(&mut sim, v);
+        time_until(&mut sim, 30.0, |s| position(s, c) >= 1.0)
+    };
+    let big = extend(2000.0);
+    let small = extend(10.0);
+    assert!(small > 2.0 * big, "{big} {small}");
+}
+
+#[test]
+fn crossing_lines_do_not_connect() {
+    // Two independent circuits drawn on top of each other share no air: only line ends
+    // on ports or junctions join.
+    let mut b = Bench::new();
+    let s = b.supply();
+    let g1 = b.add(ComponentKind::PressureGauge);
+    let g2 = b.add(ComponentKind::PressureGauge);
+    let j = b.add(ComponentKind::Junction);
+    b.connect(s, 0, g1, 0);
+    b.connect(j, 0, g2, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.2);
+    assert!(gauge(&sim, g1) > 5.0);
+    assert!(gauge(&sim, g2).abs() < 0.01);
 }

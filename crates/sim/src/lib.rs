@@ -24,6 +24,7 @@
 mod electric;
 mod flow;
 mod parts;
+mod pneumatic;
 
 use std::collections::HashMap;
 
@@ -96,6 +97,8 @@ pub(crate) struct Edge {
     /// Laminar tube flow `q = k (p_a² - p_b²)` (kg/s with pressures in Pa), limited by
     /// `c` acting as the bore's orifice conductance.
     pub laminar: Option<f64>,
+    /// Mass flow a → b in the last step, kg/s.
+    pub q: f64,
 }
 
 impl Edge {
@@ -108,6 +111,7 @@ impl Edge {
             check: None,
             vents: false,
             laminar: None,
+            q: 0.0,
         }
     }
 }
@@ -191,6 +195,15 @@ pub enum PartView {
     Gauge {
         bar: f64,
     },
+    /// Flow through a flow meter, l/min (ANR), + from port 1 to port 2.
+    Flow {
+        l_min: f64,
+    },
+    /// Air motor speed and shaft angle (rad).
+    Motor {
+        rpm: f64,
+        angle: f64,
+    },
     /// Electrical contact: conducting or not.
     Contact {
         closed: bool,
@@ -231,7 +244,7 @@ impl Simulation {
                 })
                 .collect();
             let part = Part::build(&c.kind, &ports, &mut sim.nodes, &mut sim.edges, &mut labels);
-            let kind = match part.view(&sim.nodes) {
+            let kind = match part.view(&sim.nodes, &sim.edges) {
                 PartView::Cylinder { .. } => Some(TraceKind::Cylinder),
                 PartView::Valve { three_position, .. } => Some(TraceKind::Valve { three_position }),
                 _ => None,
@@ -277,7 +290,7 @@ impl Simulation {
                 .parts
                 .iter()
                 .find(|(id, _)| *id == t.id)
-                .map_or(0.0, |(_, p)| match p.view(&self.nodes) {
+                .map_or(0.0, |(_, p)| match p.view(&self.nodes, &self.edges) {
                     PartView::Cylinder { position, .. } => position,
                     PartView::Valve { spool, .. } => spool,
                     _ => 0.0,
@@ -404,7 +417,7 @@ impl Simulation {
         self.parts
             .iter()
             .find(|(cid, _)| *cid == id)
-            .map_or(PartView::None, |(_, p)| p.view(&self.nodes))
+            .map_or(PartView::None, |(_, p)| p.view(&self.nodes, &self.edges))
     }
 
     /// Press or release the manual actuator on the `left` or right side of a valve. With a
@@ -491,11 +504,12 @@ impl Simulation {
             n.inflow = 0.0;
         }
         let mut leak = 0.0;
-        for e in &self.edges {
+        for e in &mut self.edges {
             let (Some(na), Some(nb)) = (self.nodes.get(e.a), self.nodes.get(e.b)) else {
                 continue;
             };
             let q = flow::edge_flow(e, na, nb, dt);
+            e.q = q;
             if q == 0.0 {
                 continue;
             }

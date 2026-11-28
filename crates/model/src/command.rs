@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn connect_undo_redo() {
         let mut ed = Editor::default();
-        let s = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let s = add(&mut ed, ComponentKind::supply(6.0));
         let v = add(
             &mut ed,
             ComponentKind::Valve(ValveSpec::push_button(Ways::W32)),
@@ -662,7 +662,10 @@ mod tests {
                 waypoints: vec![],
             },
             Command::AddComponent {
-                kind: ComponentKind::AirSupply { pressure_bar: 1e9 },
+                kind: ComponentKind::AirSupply {
+                    pressure_bar: 1e9,
+                    flow_l_min: 1000.0,
+                },
                 pos: Point::new(0.0, 0.0),
                 rotation: 200,
             },
@@ -676,28 +679,25 @@ mod tests {
     #[test]
     fn merged_edits_are_one_undo_step() {
         let mut ed = Editor::default();
-        let s = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let s = add(&mut ed, ComponentKind::supply(6.0));
         for bar in [5.0, 4.0, 3.0] {
             ed.execute_merged(
                 Command::SetKind {
                     id: s,
-                    kind: ComponentKind::AirSupply { pressure_bar: bar },
+                    kind: ComponentKind::supply(bar),
                 },
                 7,
             )
             .unwrap();
         }
         ed.undo().unwrap();
-        assert_eq!(
-            ed.doc.components[0].kind,
-            ComponentKind::AirSupply { pressure_bar: 6.0 }
-        );
+        assert_eq!(ed.doc.components[0].kind, ComponentKind::supply(6.0));
     }
 
     #[test]
     fn copy_and_paste_keeps_lines_and_is_one_undo_step() {
         let mut ed = Editor::default();
-        let s = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let s = add(&mut ed, ComponentKind::supply(6.0));
         let v = add(
             &mut ed,
             ComponentKind::Valve(ValveSpec::push_button(Ways::W32)),
@@ -760,7 +760,7 @@ mod tests {
     #[test]
     fn air_and_electricity_never_share_a_line_network() {
         let mut ed = Editor::default();
-        let supply = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let supply = add(&mut ed, ComponentKind::supply(6.0));
         let plus = add(&mut ed, ComponentKind::ElectricSupply);
         let j = add(&mut ed, ComponentKind::Junction);
         let lamp = add(&mut ed, ComponentKind::Lamp);
@@ -807,7 +807,7 @@ mod tests {
     #[test]
     fn splitting_a_line_with_a_junction_connects_the_branch() {
         let mut ed = Editor::default();
-        let s = add(&mut ed, ComponentKind::AirSupply { pressure_bar: 6.0 });
+        let s = add(&mut ed, ComponentKind::supply(6.0));
         let g1 = add(&mut ed, ComponentKind::PressureGauge);
         let g2 = add(&mut ed, ComponentKind::PressureGauge);
         let p = |component, port| PortRef { component, port };

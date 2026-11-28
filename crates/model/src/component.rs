@@ -95,6 +95,9 @@ pub struct Mark {
 pub enum ComponentKind {
     AirSupply {
         pressure_bar: f64,
+        /// What the compressor can deliver, l/min (ANR).
+        #[serde(default = "default_supply_flow")]
+        flow_l_min: f64,
     },
     Valve(ValveSpec),
     SingleActingCylinder {
@@ -105,6 +108,8 @@ pub enum ComponentKind {
         spring_n: f64,
         #[serde(default)]
         marks: Vec<Mark>,
+        #[serde(default)]
+        options: CylinderOptions,
     },
     DoubleActingCylinder {
         bore_mm: f64,
@@ -113,6 +118,26 @@ pub enum ComponentKind {
         load_kg: f64,
         #[serde(default)]
         marks: Vec<Mark>,
+        #[serde(default)]
+        options: CylinderOptions,
+        /// Rod through both ends: equal areas on both sides.
+        #[serde(default)]
+        through_rod: bool,
+    },
+    /// Semi-rotary (swivel) actuator: turns through `swing_deg` with ports A and B.
+    SemiRotaryActuator {
+        swing_deg: f64,
+        /// Swept volume for the full swing, cm³.
+        displacement_cm3: f64,
+        /// Load inertia, kg·cm².
+        inertia_kgcm2: f64,
+    },
+    /// Air motor, reversible: air in at A turns it one way, in at B the other.
+    AirMotor {
+        /// Displacement per revolution, cm³.
+        displacement_cm3: f64,
+        /// Load torque, N·m.
+        load_nm: f64,
     },
     OneWayFlowControl {
         opening_pct: f64,
@@ -120,7 +145,44 @@ pub enum ComponentKind {
     Throttle {
         opening_pct: f64,
     },
-    CheckValve,
+    CheckValve {
+        /// Opening (cracking) pressure, bar.
+        #[serde(default = "default_crack")]
+        crack_bar: f64,
+    },
+    /// Check valve that a pilot signal at port 21 opens in the reverse direction too.
+    PilotedCheckValve {
+        #[serde(default = "default_crack")]
+        crack_bar: f64,
+        #[serde(default = "default_pilot")]
+        pilot_bar: f64,
+    },
+    /// Pressure regulator (reducing valve) with relief: holds port 2 at `set_bar`.
+    /// `service_unit` draws it as filter–regulator–gauge service unit.
+    PressureRegulator {
+        set_bar: f64,
+        #[serde(default)]
+        service_unit: bool,
+    },
+    /// Pressure relief valve: vents port 1 above `set_bar`.
+    PressureReliefValve {
+        set_bar: f64,
+    },
+    /// Time-delay valve: a pilot signal at 12 fills a small reservoir through a throttle;
+    /// the 3/2 valve switches when it reaches switching pressure.
+    TimeDelayValve {
+        #[serde(default)]
+        normally_open: bool,
+        opening_pct: f64,
+    },
+    /// Quick-exhaust valve: 1 → 2 for supply; when 1 drops, 2 exhausts straight out of 3.
+    QuickExhaustValve,
+    /// Silencer screwed into a port.
+    Silencer,
+    /// Blanking plug: closes a port.
+    Plug,
+    /// Inline flow meter.
+    FlowMeter,
     ShuttleValve,
     TwoPressureValve,
     PressureGauge,
@@ -164,6 +226,71 @@ pub enum ComponentKind {
     Lamp,
 }
 
+/// Options shared by the cylinders.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CylinderOptions {
+    /// Length of each adjustable end cushion, mm (0: no cushioning).
+    #[serde(default)]
+    pub cushion_mm: f64,
+    /// Opening of the cushion throttles, %.
+    #[serde(default = "default_cushion_pct")]
+    pub cushion_pct: f64,
+    /// External force against extension, N (negative helps it).
+    #[serde(default)]
+    pub force_n: f64,
+}
+
+impl Default for CylinderOptions {
+    fn default() -> Self {
+        Self {
+            cushion_mm: 0.0,
+            cushion_pct: default_cushion_pct(),
+            force_n: 0.0,
+        }
+    }
+}
+
+impl CylinderOptions {
+    fn validate(&self, stroke_mm: f64) -> Result<(), ModelError> {
+        range(
+            "cushion_mm",
+            self.cushion_mm,
+            0.0,
+            (stroke_mm / 2.0).max(0.0),
+        )?;
+        range("cushion_pct", self.cushion_pct, 0.0, 100.0)?;
+        range("force_n", self.force_n, -100_000.0, 100_000.0)
+    }
+}
+
+fn default_supply_flow() -> f64 {
+    1000.0
+}
+
+fn default_crack() -> f64 {
+    0.1
+}
+
+fn default_pilot() -> f64 {
+    1.8
+}
+
+fn default_cushion_pct() -> f64 {
+    10.0
+}
+
+/// Library categories in palette order.
+pub const LIBRARY_CATEGORIES: [&str; 8] = [
+    "Supply",
+    "Directional valves",
+    "Pressure valves",
+    "Flow and logic",
+    "Actuators",
+    "Measuring",
+    "Lines",
+    "Electrical",
+];
+
 /// One entry in the component library palette.
 pub struct LibraryEntry {
     pub category: &'static str,
@@ -172,6 +299,19 @@ pub struct LibraryEntry {
 }
 
 impl ComponentKind {
+    pub fn supply(pressure_bar: f64) -> Self {
+        ComponentKind::AirSupply {
+            pressure_bar,
+            flow_l_min: default_supply_flow(),
+        }
+    }
+
+    pub fn check_valve() -> Self {
+        ComponentKind::CheckValve {
+            crack_bar: default_crack(),
+        }
+    }
+
     pub fn single_acting(stroke_mm: f64) -> Self {
         ComponentKind::SingleActingCylinder {
             bore_mm: 20.0,
@@ -180,16 +320,23 @@ impl ComponentKind {
             load_kg: 0.5,
             spring_n: 15.0,
             marks: Vec::new(),
+            options: CylinderOptions::default(),
         }
     }
 
     pub fn double_acting(stroke_mm: f64) -> Self {
+        Self::cylinder(20.0, 8.0, stroke_mm, 0.5)
+    }
+
+    pub fn cylinder(bore_mm: f64, rod_mm: f64, stroke_mm: f64, load_kg: f64) -> Self {
         ComponentKind::DoubleActingCylinder {
-            bore_mm: 20.0,
-            rod_mm: 8.0,
+            bore_mm,
+            rod_mm,
             stroke_mm,
-            load_kg: 0.5,
+            load_kg,
             marks: Vec::new(),
+            options: CylinderOptions::default(),
+            through_rod: false,
         }
     }
 
@@ -213,11 +360,11 @@ impl ComponentKind {
             ],
         );
         centred.centre = crate::valve::Centre::Closed;
-        vec![
+        let mut v = vec![
             e(
                 "Supply",
                 "Compressed air supply",
-                ComponentKind::AirSupply { pressure_bar: 6.0 },
+                ComponentKind::supply(6.0),
             ),
             valve("2/2-way, pushbutton", ValveSpec::push_button(Ways::W22)),
             valve("3/2-way, pushbutton", ValveSpec::push_button(Ways::W32)),
@@ -265,7 +412,11 @@ impl ComponentKind {
                 "Throttle",
                 ComponentKind::Throttle { opening_pct: 30.0 },
             ),
-            e("Flow and logic", "Check valve", ComponentKind::CheckValve),
+            e(
+                "Flow and logic",
+                "Check valve",
+                ComponentKind::check_valve(),
+            ),
             e(
                 "Flow and logic",
                 "Shuttle valve (OR)",
@@ -281,6 +432,81 @@ impl ComponentKind {
                 "Air reservoir",
                 ComponentKind::Reservoir { volume_l: 0.4 },
             ),
+            e(
+                "Supply",
+                "Air service unit",
+                ComponentKind::PressureRegulator {
+                    set_bar: 5.0,
+                    service_unit: true,
+                },
+            ),
+            e(
+                "Pressure valves",
+                "Pressure regulator",
+                ComponentKind::PressureRegulator {
+                    set_bar: 4.0,
+                    service_unit: false,
+                },
+            ),
+            e(
+                "Pressure valves",
+                "Pressure relief valve",
+                ComponentKind::PressureReliefValve { set_bar: 4.0 },
+            ),
+            e(
+                "Pressure valves",
+                "Sequence valve",
+                ComponentKind::Valve(ValveSpec::sequence(4.0)),
+            ),
+            e(
+                "Flow and logic",
+                "Time-delay valve (NC)",
+                ComponentKind::TimeDelayValve {
+                    normally_open: false,
+                    opening_pct: 20.0,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Time-delay valve (NO)",
+                ComponentKind::TimeDelayValve {
+                    normally_open: true,
+                    opening_pct: 20.0,
+                },
+            ),
+            e(
+                "Flow and logic",
+                "Quick-exhaust valve",
+                ComponentKind::QuickExhaustValve,
+            ),
+            e(
+                "Flow and logic",
+                "Piloted check valve",
+                ComponentKind::PilotedCheckValve {
+                    crack_bar: default_crack(),
+                    pilot_bar: default_pilot(),
+                },
+            ),
+            e(
+                "Actuators",
+                "Semi-rotary actuator",
+                ComponentKind::SemiRotaryActuator {
+                    swing_deg: 180.0,
+                    displacement_cm3: 20.0,
+                    inertia_kgcm2: 5.0,
+                },
+            ),
+            e(
+                "Actuators",
+                "Air motor",
+                ComponentKind::AirMotor {
+                    displacement_cm3: 10.0,
+                    load_nm: 0.2,
+                },
+            ),
+            e("Measuring", "Flow meter", ComponentKind::FlowMeter),
+            e("Lines", "Silencer", ComponentKind::Silencer),
+            e("Lines", "Blanking plug", ComponentKind::Plug),
             e("Measuring", "Pressure gauge", ComponentKind::PressureGauge),
             e("Lines", "Junction", ComponentKind::Junction),
             e(
@@ -369,7 +595,16 @@ impl ComponentKind {
             ),
             e("Electrical", "Valve solenoid", ComponentKind::SolenoidCoil),
             e("Electrical", "Indicator lamp", ComponentKind::Lamp),
-        ]
+        ];
+        // Keep each category together, in palette order; entries keep their order within it.
+        let rank = |c: &str| {
+            LIBRARY_CATEGORIES
+                .iter()
+                .position(|x| *x == c)
+                .unwrap_or(LIBRARY_CATEGORIES.len())
+        };
+        v.sort_by_key(|e| rank(e.category));
+        v
     }
 
     pub fn display_name(&self) -> &'static str {
@@ -380,7 +615,23 @@ impl ComponentKind {
             ComponentKind::DoubleActingCylinder { .. } => "Double-acting cylinder",
             ComponentKind::OneWayFlowControl { .. } => "One-way flow control",
             ComponentKind::Throttle { .. } => "Throttle",
-            ComponentKind::CheckValve => "Check valve",
+            ComponentKind::CheckValve { .. } => "Check valve",
+            ComponentKind::PilotedCheckValve { .. } => "Piloted check valve",
+            ComponentKind::PressureRegulator { service_unit, .. } => {
+                if *service_unit {
+                    "Air service unit"
+                } else {
+                    "Pressure regulator"
+                }
+            }
+            ComponentKind::PressureReliefValve { .. } => "Pressure relief valve",
+            ComponentKind::TimeDelayValve { .. } => "Time-delay valve",
+            ComponentKind::QuickExhaustValve => "Quick-exhaust valve",
+            ComponentKind::Silencer => "Silencer",
+            ComponentKind::Plug => "Blanking plug",
+            ComponentKind::FlowMeter => "Flow meter",
+            ComponentKind::SemiRotaryActuator { .. } => "Semi-rotary actuator",
+            ComponentKind::AirMotor { .. } => "Air motor",
             ComponentKind::ShuttleValve => "Shuttle valve",
             ComponentKind::TwoPressureValve => "Two-pressure valve",
             ComponentKind::PressureGauge => "Pressure gauge",
@@ -413,9 +664,17 @@ impl ComponentKind {
             ComponentKind::Valve(_)
             | ComponentKind::OneWayFlowControl { .. }
             | ComponentKind::Throttle { .. }
-            | ComponentKind::CheckValve
+            | ComponentKind::CheckValve { .. }
+            | ComponentKind::PilotedCheckValve { .. }
+            | ComponentKind::PressureRegulator { .. }
+            | ComponentKind::PressureReliefValve { .. }
+            | ComponentKind::TimeDelayValve { .. }
+            | ComponentKind::QuickExhaustValve
             | ComponentKind::ShuttleValve
             | ComponentKind::TwoPressureValve => "V",
+            ComponentKind::SemiRotaryActuator { .. } | ComponentKind::AirMotor { .. } => "A",
+            ComponentKind::Silencer | ComponentKind::Plug => "",
+            ComponentKind::FlowMeter => "F",
             ComponentKind::SingleActingCylinder { .. }
             | ComponentKind::DoubleActingCylinder { .. } => "A",
             ComponentKind::PressureGauge => "G",
@@ -461,7 +720,7 @@ impl ComponentKind {
 
     /// Port layout before rotation. Indices are stable: lines refer to ports by index.
     pub fn ports(&self) -> Vec<PortDef> {
-        use PortRole::{Electric, Gauge, Junction, Pilot, Supply, Working};
+        use PortRole::{Electric, Exhaust, Gauge, Junction, Pilot, Supply, Working};
         match self {
             ComponentKind::AirSupply { .. } => vec![port("1", 0.0, -20.0, Supply)],
             ComponentKind::Valve(v) => v.ports(),
@@ -474,9 +733,35 @@ impl ComponentKind {
             ],
             ComponentKind::OneWayFlowControl { .. }
             | ComponentKind::Throttle { .. }
-            | ComponentKind::CheckValve => vec![
+            | ComponentKind::CheckValve { .. }
+            | ComponentKind::FlowMeter => vec![
                 port("1", 0.0, 30.0, Working),
                 port("2", 0.0, -30.0, Working),
+            ],
+            ComponentKind::PilotedCheckValve { .. } => vec![
+                port("1", 0.0, 30.0, Working),
+                port("2", 0.0, -30.0, Working),
+                port("21", -30.0, 0.0, Pilot),
+            ],
+            ComponentKind::PressureRegulator { .. } => {
+                vec![port("1", 0.0, 30.0, Supply), port("2", 0.0, -30.0, Working)]
+            }
+            ComponentKind::PressureReliefValve { .. } => vec![port("1", 0.0, 30.0, Working)],
+            ComponentKind::TimeDelayValve { .. } => vec![
+                port("1", 10.0, 20.0, Supply),
+                port("2", 10.0, -20.0, Working),
+                port("3", 20.0, 20.0, Exhaust),
+                port("12", -60.0, 0.0, Pilot),
+            ],
+            ComponentKind::QuickExhaustValve => vec![
+                port("1", 0.0, 30.0, Working),
+                port("2", 0.0, -30.0, Working),
+                port("3", 30.0, 0.0, Exhaust),
+            ],
+            ComponentKind::Silencer | ComponentKind::Plug => vec![port("", 0.0, -10.0, Working)],
+            ComponentKind::SemiRotaryActuator { .. } | ComponentKind::AirMotor { .. } => vec![
+                port("A", -20.0, 30.0, Working),
+                port("B", 20.0, 30.0, Working),
             ],
             ComponentKind::ShuttleValve | ComponentKind::TwoPressureValve => vec![
                 port("1", -30.0, 0.0, Pilot),
@@ -526,8 +811,43 @@ impl ComponentKind {
     /// Check parameters from a file, the UI or an agent. Returns the first bad field.
     pub fn validate(&self) -> Result<(), ModelError> {
         match self {
-            ComponentKind::AirSupply { pressure_bar } => {
-                range("pressure_bar", *pressure_bar, 0.0, 16.0)
+            ComponentKind::AirSupply {
+                pressure_bar,
+                flow_l_min,
+            } => {
+                range("pressure_bar", *pressure_bar, 0.0, 16.0)?;
+                range("flow_l_min", *flow_l_min, 1.0, 100_000.0)
+            }
+            ComponentKind::CheckValve { crack_bar } => range("crack_bar", *crack_bar, 0.0, 10.0),
+            ComponentKind::PilotedCheckValve {
+                crack_bar,
+                pilot_bar,
+            } => {
+                range("crack_bar", *crack_bar, 0.0, 10.0)?;
+                range("pilot_bar", *pilot_bar, 0.2, 12.0)
+            }
+            ComponentKind::PressureRegulator { set_bar, .. }
+            | ComponentKind::PressureReliefValve { set_bar } => {
+                range("set_bar", *set_bar, 0.0, 16.0)
+            }
+            ComponentKind::TimeDelayValve { opening_pct, .. } => {
+                range("opening_pct", *opening_pct, 0.0, 100.0)
+            }
+            ComponentKind::SemiRotaryActuator {
+                swing_deg,
+                displacement_cm3,
+                inertia_kgcm2,
+            } => {
+                range("swing_deg", *swing_deg, 10.0, 360.0)?;
+                range("displacement_cm3", *displacement_cm3, 0.1, 100_000.0)?;
+                range("inertia_kgcm2", *inertia_kgcm2, 0.0, 1.0e7)
+            }
+            ComponentKind::AirMotor {
+                displacement_cm3,
+                load_nm,
+            } => {
+                range("displacement_cm3", *displacement_cm3, 0.1, 100_000.0)?;
+                range("load_nm", *load_nm, 0.0, 100_000.0)
             }
             ComponentKind::Valve(v) => v.validate(),
             ComponentKind::SingleActingCylinder {
@@ -537,9 +857,11 @@ impl ComponentKind {
                 load_kg,
                 spring_n,
                 marks,
+                options,
             } => {
                 cylinder(*bore_mm, *rod_mm, *stroke_mm, *load_kg)?;
                 validate_marks(marks, *stroke_mm)?;
+                options.validate(*stroke_mm)?;
                 range("spring_n", *spring_n, 0.0, 10_000.0)
             }
             ComponentKind::DoubleActingCylinder {
@@ -548,9 +870,12 @@ impl ComponentKind {
                 stroke_mm,
                 load_kg,
                 marks,
+                options,
+                ..
             } => {
                 cylinder(*bore_mm, *rod_mm, *stroke_mm, *load_kg)?;
-                validate_marks(marks, *stroke_mm)
+                validate_marks(marks, *stroke_mm)?;
+                options.validate(*stroke_mm)
             }
             ComponentKind::OneWayFlowControl { opening_pct }
             | ComponentKind::Throttle { opening_pct } => {
@@ -575,7 +900,10 @@ impl ComponentKind {
                 range("on_delay_s", *on_delay_s, 0.0, 3600.0)?;
                 range("off_delay_s", *off_delay_s, 0.0, 3600.0)
             }
-            ComponentKind::CheckValve
+            ComponentKind::QuickExhaustValve
+            | ComponentKind::Silencer
+            | ComponentKind::Plug
+            | ComponentKind::FlowMeter
             | ComponentKind::ShuttleValve
             | ComponentKind::TwoPressureValve
             | ComponentKind::PressureGauge
@@ -635,6 +963,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_categories_are_contiguous_and_known() {
+        let lib = ComponentKind::library();
+        let mut seen: Vec<&str> = Vec::new();
+        for e in &lib {
+            assert!(LIBRARY_CATEGORIES.contains(&e.category), "{}", e.category);
+            if seen.last() != Some(&e.category) {
+                assert!(!seen.contains(&e.category), "{} appears twice", e.category);
+                seen.push(e.category);
+            }
+        }
+    }
+
+    #[test]
     fn library_defaults_are_valid() {
         for entry in ComponentKind::library() {
             assert_eq!(entry.kind.validate(), Ok(()), "{}", entry.name);
@@ -665,15 +1006,13 @@ mod tests {
         let bad = [
             ComponentKind::AirSupply {
                 pressure_bar: f64::NAN,
+                flow_l_min: 1000.0,
             },
-            ComponentKind::AirSupply { pressure_bar: -1.0 },
-            ComponentKind::DoubleActingCylinder {
-                bore_mm: 20.0,
-                rod_mm: 25.0,
-                stroke_mm: 100.0,
-                load_kg: 1.0,
-                marks: Vec::new(),
+            ComponentKind::AirSupply {
+                pressure_bar: -1.0,
+                flow_l_min: 1000.0,
             },
+            ComponentKind::cylinder(20.0, 25.0, 100.0, 1.0),
             ComponentKind::Throttle {
                 opening_pct: f64::INFINITY,
             },
