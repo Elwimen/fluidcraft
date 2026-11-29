@@ -70,6 +70,9 @@ impl FluidApp {
         if let Some(place) = p.library_place {
             // Only where it is: whether it is shown is its own preference.
             self.library_place = place;
+            if place == crate::library_place::LibraryPlace::Top {
+                self.ribbon_tab = crate::chrome::Tab::Components;
+            }
         }
         if let Some(list) = p.endpoints {
             self.assistant.endpoints = list
@@ -107,6 +110,12 @@ mod tests {
             crate::library_place::LibraryPlace::Floating
         );
         assert_eq!(b.sim_speed, 0.25);
+
+        let mut top = FluidApp::new();
+        top.set_library_place(crate::library_place::LibraryPlace::Top);
+        let mut d = FluidApp::new();
+        d.apply_preferences(&top.preferences());
+        assert_eq!(d.ribbon_tab, crate::chrome::Tab::Components);
 
         let mut c = FluidApp::new();
         for bad in [

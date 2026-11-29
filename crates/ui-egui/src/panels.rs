@@ -92,13 +92,25 @@ impl FluidApp {
             theme.symbol_dim
         };
         symbols::preview(&painter, icon, &entry.kind, color, hydraulic);
-        painter.text(
-            icon.right_center() + vec2(6.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            entry.name,
+        // Long names wrap to a second line and end in an ellipsis beyond that.
+        let text_left = icon.right() + 6.0;
+        let mut job = egui::text::LayoutJob::simple(
+            entry.name.to_owned(),
             egui::FontId::proportional(12.5),
             if editing { theme.text } else { theme.text_dim },
+            (rect.right() - text_left - 4.0).max(10.0),
         );
+        job.wrap.max_rows = 2;
+        job.wrap.overflow_character = Some('\u{2026}');
+        let galley = painter.layout_job(job);
+        let clipped = galley.elided;
+        let top = rect.center().y - galley.size().y / 2.0;
+        painter.galley(egui::pos2(text_left, top), galley, theme.text);
+        let response = if clipped {
+            response.on_hover_text(entry.name)
+        } else {
+            response
+        };
         let picked = editing && (response.clicked() || response.drag_started());
         if picked {
             self.placing = if active && response.clicked() {
