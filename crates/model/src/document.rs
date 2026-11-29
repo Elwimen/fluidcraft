@@ -175,12 +175,12 @@ impl Document {
         }
     }
 
-    /// Which domains (air, electric) the line network containing `p` touches, following
-    /// lines through junctions.
-    pub fn net_domains(&self, p: PortRef) -> (bool, bool) {
+    /// Which domains (air, 24 V, analog) the line network containing `p` touches,
+    /// following lines through junctions.
+    pub fn net_domains(&self, p: PortRef) -> NetDomains {
         let mut seen: HashSet<PortRef> = HashSet::new();
         let mut stack = vec![p];
-        let (mut air, mut elec) = (false, false);
+        let mut d = NetDomains::default();
         while let Some(q) = stack.pop() {
             if !seen.insert(q) || seen.len() > MAX_LINES * 2 + 2 {
                 continue;
@@ -189,8 +189,9 @@ impl Document {
                 .component(q.component)
                 .and_then(|c| c.kind.ports().get(q.port).map(|d| d.role.domain()));
             match domain {
-                Some(Domain::Pneumatic) => air = true,
-                Some(Domain::Electric) => elec = true,
+                Some(Domain::Pneumatic) => d.air = true,
+                Some(Domain::Electric) => d.electric = true,
+                Some(Domain::Analog) => d.analog = true,
                 Some(Domain::Any) | None => {}
             }
             for l in &self.lines {
@@ -201,14 +202,13 @@ impl Document {
                 }
             }
         }
-        (air, elec)
+        d
     }
 
-    /// Refuse a line that would join air ports and electrical terminals into one network.
+    /// Refuse a line that would join air ports, 24 V terminals or analog signals into one
+    /// network.
     pub fn check_domains(&self, a: PortRef, b: PortRef) -> Result<(), ModelError> {
-        let (a_air, a_elec) = self.net_domains(a);
-        let (b_air, b_elec) = self.net_domains(b);
-        if (a_air || b_air) && (a_elec || b_elec) {
+        if self.net_domains(a).join(self.net_domains(b)).mixed() {
             return Err(ModelError::MixedDomains);
         }
         Ok(())
@@ -288,7 +288,7 @@ impl Document {
             }
         }
         for l in &self.lines {
-            if let (true, true) = self.net_domains(l.a) {
+            if self.net_domains(l.a).mixed() {
                 return Err(ModelError::MixedDomains);
             }
         }
@@ -417,5 +417,28 @@ mod tests {
         assert_eq!(doc.fresh_id(), 8);
         let again = Document::from_json(&doc.to_json().unwrap()).unwrap();
         assert_eq!(again.components, doc.components);
+    }
+}
+
+/// The domains one line network touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetDomains {
+    pub air: bool,
+    pub electric: bool,
+    pub analog: bool,
+}
+
+impl NetDomains {
+    fn join(self, o: Self) -> Self {
+        Self {
+            air: self.air || o.air,
+            electric: self.electric || o.electric,
+            analog: self.analog || o.analog,
+        }
+    }
+
+    /// More than one domain: not allowed.
+    pub fn mixed(self) -> bool {
+        u8::from(self.air) + u8::from(self.electric) + u8::from(self.analog) > 1
     }
 }

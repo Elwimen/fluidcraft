@@ -21,6 +21,7 @@
 )]
 #![forbid(unsafe_code)]
 
+mod analog;
 mod electric;
 mod flow;
 mod parts;
@@ -147,8 +148,9 @@ pub struct Simulation {
     /// Per solenoid label: energized this step.
     coils: Vec<bool>,
     electric: Electric,
-    /// Electrical terminal → electrical net.
+    /// Electrical (24 V and analog) terminal → net.
     elec_net: HashMap<PortRef, usize>,
+    analog: analog::Analog,
     history: History,
     next_sample: f64,
 }
@@ -176,6 +178,8 @@ pub enum TraceKind {
     Speed,
     /// A count.
     Count,
+    /// An analog signal, V.
+    Voltage,
 }
 
 impl TraceKind {
@@ -187,6 +191,7 @@ impl TraceKind {
             TraceKind::Flow => "l/min",
             TraceKind::Speed => "rpm",
             TraceKind::Count => "",
+            TraceKind::Voltage => "V",
         }
     }
 
@@ -207,6 +212,7 @@ impl TraceKind {
             PartView::Flow { l_min } => (TraceKind::Flow, l_min),
             PartView::Motor { rpm, .. } => (TraceKind::Speed, rpm),
             PartView::Count { count, .. } => (TraceKind::Count, f64::from(count)),
+            PartView::Signal { volts } => (TraceKind::Voltage, volts),
             PartView::Logic { .. } | PartView::None => return None,
         })
     }
@@ -312,6 +318,10 @@ pub enum PartView {
         rpm: f64,
         angle: f64,
     },
+    /// Analog signal source or controller: its output voltage.
+    Signal {
+        volts: f64,
+    },
     /// Electrical contact: conducting or not.
     Contact {
         closed: bool,
@@ -340,6 +350,7 @@ impl Simulation {
             coils: Vec::new(),
             electric: Electric::default(),
             elec_net: HashMap::new(),
+            analog: analog::Analog::default(),
             history: History::default(),
             next_sample: 0.0,
         };
@@ -379,6 +390,13 @@ impl Simulation {
         sim.electric =
             Electric::build(&electrical, elec_nets, &sim.elec_net, &node_of, &mut labels);
         sim.electric.finish(&labels);
+        sim.analog = analog::Analog::build(
+            &doc.components,
+            elec_nets,
+            &sim.elec_net,
+            &node_of,
+            &sim.parts,
+        );
         sim.marks_active = vec![false; labels.marks.len()];
         sim.coils = vec![false; labels.coils.len()];
         // Everything with a state goes into the history (the state diagram).
@@ -425,7 +443,10 @@ impl Simulation {
         let mut electric: Vec<bool> = Vec::new();
         for c in &doc.components {
             for (i, def) in c.kind.ports().iter().enumerate() {
-                electric.push(def.role.domain() == Domain::Electric);
+                electric.push(matches!(
+                    def.role.domain(),
+                    Domain::Electric | Domain::Analog
+                ));
                 let p = PortRef {
                     component: c.id,
                     port: i,
@@ -559,6 +580,9 @@ impl Simulation {
                 ElectricView::Count { count, preset } => PartView::Count { count, preset },
             };
         }
+        if let Some(volts) = self.analog.view(id) {
+            return PartView::Signal { volts };
+        }
         self.parts
             .iter()
             .find(|(cid, _)| *cid == id)
@@ -599,6 +623,9 @@ impl Simulation {
         if kind.is_electrical() {
             return self.electric.retune(id, kind);
         }
+        if self.analog.retune(id, kind) {
+            return true;
+        }
         match self.parts.iter_mut().find(|(cid, _)| *cid == id) {
             Some((_, part)) => part.retune(kind, &mut self.nodes, &mut self.edges),
             None => false,
@@ -634,9 +661,18 @@ impl Simulation {
         for (_, part) in &self.parts {
             part.mark_activity(&mut self.marks_active);
         }
+        if !self.analog.is_empty() {
+            self.analog.step(dt, &self.nodes, &self.edges, &self.parts);
+            self.analog.drive(&mut self.parts);
+        }
         if !self.electric.is_empty() {
-            self.electric
-                .step(dt, &self.nodes, &self.marks_active, &mut self.coils);
+            self.electric.step(
+                dt,
+                &self.nodes,
+                &self.marks_active,
+                self.analog.values(),
+                &mut self.coils,
+            );
         }
         let sig = Signals {
             marks: &self.marks_active,

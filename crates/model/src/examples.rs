@@ -612,6 +612,48 @@ fn air_over_oil() -> Document {
 
 /// Air-over-oil: a pressure intensifier turns 6 bar of air into about 60 bar of oil for a
 /// small clamping cylinder.
+/// Analog control: a setpoint and a position sensor feed a PID controller, whose output
+/// drives a proportional 5/3 valve; the cylinder holds the position the setpoint asks for.
+fn closed_loop_position() -> Document {
+    let mut b = Builder::new("Closed-loop position control with a PID controller");
+    let cyl = b.add(ComponentKind::double_acting(200.0), 420.0, 80.0);
+    let valve = b.add(
+        ComponentKind::ProportionalValve {
+            command_pct: 0.0,
+            flow_l_min: 400.0,
+        },
+        400.0,
+        220.0,
+    );
+    let supply = b.add(ComponentKind::supply(6.0), 420.0, 320.0);
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 5.0 }, 100.0, 150.0);
+    let x = b.add(
+        ComponentKind::AnalogPositionSensor {
+            cylinder: "A1".into(),
+        },
+        100.0,
+        240.0,
+    );
+    let pid = b.add(
+        ComponentKind::Controller {
+            kp: 3.0,
+            ki: 0.5,
+            kd: 0.0,
+            out_min_v: -10.0,
+            out_max_v: 10.0,
+        },
+        230.0,
+        200.0,
+    );
+    b.wire(supply, 0, valve, 0);
+    b.wire(valve, 3, cyl, 0); // 4 -> A
+    b.wire(valve, 1, cyl, 1); // 2 -> B
+    b.wire(w, 0, pid, 0); // W
+    b.wire(x, 0, pid, 1); // X
+    b.wire(pid, 2, valve, 5); // Y -> U
+    b.doc
+}
+
 fn intensifier_clamp() -> Document {
     let mut b = Builder::new("Pressure intensifier clamping cylinder");
     let mut clamp = ComponentKind::single_acting(10.0);
@@ -668,6 +710,7 @@ pub fn all() -> Vec<(&'static str, Document)> {
         ("Pressure-compensated pump", compensated_pump()),
         ("Air-over-oil feed", air_over_oil()),
         ("Pressure intensifier", intensifier_clamp()),
+        ("Closed-loop position control", closed_loop_position()),
         ("Component overview", overview()),
     ]
 }

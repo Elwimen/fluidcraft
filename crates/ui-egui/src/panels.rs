@@ -298,7 +298,11 @@ impl FluidApp {
             )
         });
         let solenoids = labels_of(|k| matches!(k, ComponentKind::SolenoidCoil));
+        let cylinders = labels_of(|k| {
+            k.cylinder_marks().is_some() || matches!(k, ComponentKind::MultiPositionCylinder { .. })
+        });
         let cx = EditContext {
+            cylinders: &cylinders,
             label: &c.label,
             marks: &marks,
             relays: &relays,
@@ -394,6 +398,11 @@ impl FluidApp {
                         PartView::Gauge { bar } => {
                             ui.label(name);
                             ui.label(format!("{bar:.2} bar"));
+                            ui.end_row();
+                        }
+                        PartView::Signal { volts } => {
+                            ui.label(name);
+                            ui.label(format!("{volts:+.2} V"));
                             ui.end_row();
                         }
                         PartView::Cup {
@@ -498,6 +507,8 @@ struct EditContext<'a> {
     relays: &'a [String],
     /// Labels of valve solenoid coils, for solenoid actuator pickers.
     solenoids: &'a [String],
+    /// Labels of cylinders, for position sensors.
+    cylinders: &'a [String],
     /// Oil circuit: open return ports drain to the tank, so they have no fittings.
     hydraulic: bool,
 }
@@ -529,6 +540,26 @@ fn label_picker(ui: &mut Ui, value: &mut String, known: &[String], hint: &str) -
 
 fn hint(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).small().weak());
+}
+
+/// Gains and output range of a PID controller; also used for live settings.
+fn controller_settings(
+    ui: &mut Ui,
+    kp: &mut f64,
+    ki: &mut f64,
+    kd: &mut f64,
+    out_min_v: &mut f64,
+    out_max_v: &mut f64,
+) -> bool {
+    let mut c = number(ui, "Kp", kp, 0.0..=1000.0, "");
+    c |= number(ui, "Ki", ki, 0.0..=1000.0, " /s");
+    c |= number(ui, "Kd", kd, 0.0..=100.0, " s");
+    c |= number(ui, "Output min", out_min_v, -10.0..=10.0, " V");
+    c |= number(ui, "Output max", out_max_v, -10.0..=10.0, " V");
+    if *out_max_v < *out_min_v {
+        *out_max_v = *out_min_v;
+    }
+    c
 }
 
 /// Cushioning and external force; also used for live settings.
@@ -874,6 +905,33 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
         ComponentKind::ValveDrive { load_kg, .. } => {
             number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg")
         }
+        ComponentKind::AnalogSetpoint { volts } => ui
+            .add(egui::Slider::new(volts, -10.0..=10.0).suffix(" V"))
+            .changed(),
+        ComponentKind::AnalogPressureSensor { range_bar } => {
+            number(ui, "Full scale (10 V)", range_bar, 0.1..=700.0, " bar")
+        }
+        ComponentKind::AnalogFlowSensor { range_l_min } => number(
+            ui,
+            "Full scale (10 V)",
+            range_l_min,
+            1.0..=100_000.0,
+            " l/min",
+        ),
+        ComponentKind::Controller {
+            kp,
+            ki,
+            kd,
+            out_min_v,
+            out_max_v,
+        } => controller_settings(ui, kp, ki, kd, out_min_v, out_max_v),
+        ComponentKind::AnalogComparator { threshold_v, .. } => {
+            number(ui, "Switching voltage", threshold_v, -10.0..=10.0, " V")
+        }
+        ComponentKind::AnalogPositionSensor { .. } => {
+            ui.label(egui::RichText::new("Nothing to adjust while simulating.").weak());
+            false
+        }
         ComponentKind::RelayCoil {
             on_delay_s,
             off_delay_s,
@@ -1054,6 +1112,73 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
                 ui,
                 "A signal at 12 fills a small reservoir through the throttle; the valve \
                  switches at 3 bar. Smaller opening, longer delay.",
+            );
+            c
+        }
+        ComponentKind::AnalogSetpoint { volts } => {
+            let c = number(ui, "Voltage", volts, -10.0..=10.0, " V");
+            hint(
+                ui,
+                "A fixed signal at U; drag it while simulating to change the setpoint.",
+            );
+            c
+        }
+        ComponentKind::AnalogPressureSensor { range_bar } => {
+            let c = number(ui, "Full scale (10 V)", range_bar, 0.1..=700.0, " bar");
+            hint(ui, "Gauge pressure at P as 0 … 10 V at U.");
+            c
+        }
+        ComponentKind::AnalogFlowSensor { range_l_min } => {
+            let c = number(
+                ui,
+                "Full scale (10 V)",
+                range_l_min,
+                1.0..=100_000.0,
+                " l/min",
+            );
+            hint(
+                ui,
+                "Flow from 1 to 2 (ANR) as 0 … 10 V at U; reverse flow reads negative.",
+            );
+            c
+        }
+        ComponentKind::AnalogPositionSensor { cylinder } => {
+            let c = ui
+                .horizontal(|ui| {
+                    ui.label("Cylinder");
+                    label_picker(ui, cylinder, cx.cylinders, "cylinder")
+                })
+                .inner;
+            hint(
+                ui,
+                "The piston position of that cylinder as 0 … 10 V over its stroke.",
+            );
+            c
+        }
+        ComponentKind::Controller {
+            kp,
+            ki,
+            kd,
+            out_min_v,
+            out_max_v,
+        } => {
+            let c = controller_settings(ui, kp, ki, kd, out_min_v, out_max_v);
+            hint(
+                ui,
+                "Y = Kp·e + Ki·∫e dt + Kd·de/dt, with e = W − X, held within the output range. \
+                 Wire Y to a proportional valve's U to close the loop.",
+            );
+            c
+        }
+        ComponentKind::AnalogComparator {
+            normally_closed,
+            threshold_v,
+        } => {
+            let mut c = ui.checkbox(normally_closed, "Normally closed").changed();
+            c |= number(ui, "Switching voltage", threshold_v, -10.0..=10.0, " V");
+            hint(
+                ui,
+                "A 24 V contact, switched while the voltage at U is above the threshold.",
             );
             c
         }

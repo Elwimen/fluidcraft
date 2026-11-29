@@ -76,7 +76,7 @@ impl Document {
         for c in &self.components {
             let native = c.kind.native_medium();
             for (i, def) in c.kind.ports().iter().enumerate() {
-                if def.role.domain() == Domain::Electric {
+                if matches!(def.role.domain(), Domain::Electric | Domain::Analog) {
                     continue;
                 }
                 let p = PortRef {

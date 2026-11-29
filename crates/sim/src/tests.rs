@@ -1998,3 +1998,148 @@ fn rodless_drive_follows_its_mounted_valve() {
     let t = time_until(&mut sim, 5.0, |s| position(s, drive) <= 0.0);
     assert!(t.is_finite(), "and the spring return retracts it");
 }
+
+/// Setpoint W1 and position sensor B1 into a PID controller, whose output drives a
+/// proportional 5/3 valve feeding cylinder A1.
+fn position_loop(kp: f64, ki: f64) -> (Simulation, Bench, ComponentId, ComponentId) {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let valve = b.add(ComponentKind::ProportionalValve {
+        command_pct: 0.0,
+        flow_l_min: 400.0,
+    });
+    let cyl = b.add(ComponentKind::double_acting(200.0));
+    assert_eq!(b.ed.doc.component(cyl).unwrap().label, "A1");
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 5.0 });
+    let sensor = b.add(ComponentKind::AnalogPositionSensor {
+        cylinder: "A1".into(),
+    });
+    let pid = b.add(ComponentKind::Controller {
+        kp,
+        ki,
+        kd: 0.0,
+        out_min_v: -10.0,
+        out_max_v: 10.0,
+    });
+    b.connect(s, 0, valve, 0);
+    b.connect(valve, 3, cyl, 0); // 4 -> A
+    b.connect(valve, 1, cyl, 1); // 2 -> B
+    b.connect(w, 0, pid, 0); // W
+    b.connect(sensor, 0, pid, 1); // X
+    b.connect(pid, 2, valve, 5); // Y -> U
+    let sim = b.sim();
+    (sim, b, cyl, w)
+}
+
+#[test]
+fn closed_loop_holds_a_cylinder_at_its_setpoint() {
+    let (mut sim, b, cyl, w) = position_loop(3.0, 0.5);
+    run(&mut sim, 4.0);
+    let at = position(&sim, cyl);
+    assert!((at - 0.5).abs() < 0.05, "settles near 50 % ({at:.3})");
+    // A new setpoint while running: 8 V.
+    let mut kind = b.ed.doc.component(w).unwrap().kind.clone();
+    if let ComponentKind::AnalogSetpoint { volts } = &mut kind {
+        *volts = 8.0;
+    }
+    assert!(sim.retune(w, &kind));
+    run(&mut sim, 4.0);
+    let at = position(&sim, cyl);
+    assert!((at - 0.8).abs() < 0.05, "follows to 80 % ({at:.3})");
+    match sim.view(w) {
+        PartView::Signal { volts } => assert!((volts - 8.0).abs() < 1e-9),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn analog_setpoint_drives_a_proportional_regulator() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let reg = b.add(ComponentKind::ProportionalRegulator { command_v: 1.0 });
+    let meter = b.add(ComponentKind::PressureGauge);
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 3.0 });
+    b.connect(s, 0, reg, 0);
+    b.connect(reg, 1, meter, 0);
+    b.connect(w, 0, reg, 2);
+    let mut sim = b.sim();
+    run(&mut sim, 1.0);
+    let p = gauge(&sim, meter);
+    assert!(
+        (p - 3.0).abs() < 0.3,
+        "3 V sets 3 bar, not its own 1 bar ({p:.2})"
+    );
+}
+
+#[test]
+fn analog_comparator_switches_a_lamp_from_a_pressure_sensor() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let cmp = b.add(ComponentKind::AnalogComparator {
+        normally_closed: false,
+        threshold_v: 5.0,
+    });
+    let lamp = b.add(ComponentKind::Lamp);
+    b.connect(plus, 0, cmp, 0);
+    b.connect(cmp, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    let s = b.supply();
+    let v = b.valve(ValveSpec::push_button(Ways::W32));
+    let sensor = b.add(ComponentKind::AnalogPressureSensor { range_bar: 10.0 });
+    b.connect(s, 0, v, 0);
+    b.connect(v, 1, sensor, 0);
+    b.connect(sensor, 1, cmp, 2);
+    let mut sim = b.sim();
+    run(&mut sim, 0.3);
+    assert!(!energized(&sim, lamp));
+    sim.set_pressed(v, true, true);
+    run(&mut sim, 0.5);
+    match sim.view(sensor) {
+        PartView::Signal { volts } => assert!(volts > 5.5, "6 bar reads about 6 V ({volts})"),
+        other => panic!("{other:?}"),
+    }
+    assert!(energized(&sim, lamp), "above 5 V the contact closes");
+}
+
+#[test]
+fn analog_signals_do_not_join_air_or_24_v() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 1.0 });
+    let s = b.supply();
+    for (a, pa) in [(plus, 0), (s, 0)] {
+        let r = b.ed.execute(Command::Connect {
+            a: PortRef {
+                component: w,
+                port: 0,
+            },
+            b: PortRef {
+                component: a,
+                port: pa,
+            },
+        });
+        assert!(
+            matches!(r, Err(fluidcraft_model::ModelError::MixedDomains)),
+            "{r:?}"
+        );
+    }
+}
+
+#[test]
+fn the_closed_loop_example_settles_at_half_stroke() {
+    let (_, doc) = fluidcraft_model::examples::all()
+        .into_iter()
+        .find(|(name, _)| name.starts_with("Closed-loop"))
+        .expect("the example");
+    let cyl = doc
+        .components
+        .iter()
+        .find(|c| c.label == "A1")
+        .map(|c| c.id)
+        .expect("A1");
+    let mut sim = Simulation::new(&doc);
+    run(&mut sim, 4.0);
+    let at = position(&sim, cyl);
+    assert!((at - 0.5).abs() < 0.05, "{at:.3}");
+}

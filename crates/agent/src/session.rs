@@ -42,6 +42,7 @@ fn role_name(r: PortRole) -> &'static str {
         PortRole::Gauge => "gauge",
         PortRole::Junction => "junction",
         PortRole::Electric => "electric",
+        PortRole::Analog => "analog",
     }
 }
 
@@ -76,6 +77,7 @@ fn view_json(v: PartView) -> Option<Value> {
         PartView::Level { fill } => json!({"oil_level": fill}),
         PartView::Motor { rpm, .. } => json!({"rpm": rpm}),
         PartView::Contact { closed } => json!({"closed": closed}),
+        PartView::Signal { volts } => json!({"volts": volts}),
         PartView::Energized { on } => json!({"energized": on}),
         PartView::None => return None,
     })

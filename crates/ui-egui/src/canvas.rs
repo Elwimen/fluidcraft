@@ -613,10 +613,12 @@ impl FluidApp {
     fn line_style(&self, a: PortRef, b: PortRef, theme: &Theme) -> (egui::Color32, f32) {
         let electric = [a, b].iter().any(|p| {
             self.editor.doc.component(p.component).is_some_and(|c| {
-                c.kind
-                    .ports()
-                    .get(p.port)
-                    .is_some_and(|d| d.role == fluidcraft_model::PortRole::Electric)
+                c.kind.ports().get(p.port).is_some_and(|d| {
+                    matches!(
+                        d.role,
+                        fluidcraft_model::PortRole::Electric | fluidcraft_model::PortRole::Analog
+                    )
+                })
             })
         });
         match &self.sim {

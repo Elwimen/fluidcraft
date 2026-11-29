@@ -20,6 +20,8 @@ use crate::{Node, P_ATM};
 const RELAY_TIME: f64 = 0.005;
 /// Pressure switch hysteresis below the threshold, Pa.
 const SWITCH_HYSTERESIS: f64 = 0.2e5;
+/// Analog comparator hysteresis below the threshold, V.
+const ANALOG_HYSTERESIS: f64 = 0.1;
 
 enum Operation {
     Manual {
@@ -27,6 +29,11 @@ enum Operation {
     },
     Relay(usize),
     Limit(usize),
+    /// The voltage on an analog net above `threshold`, V.
+    Analog {
+        net: Option<usize>,
+        threshold: f64,
+    },
     /// Pressure (or, with `vacuum`, vacuum below atmosphere) above `threshold`, Pa.
     Pressure {
         node: usize,
@@ -212,6 +219,21 @@ impl Electric {
                     latched: false,
                     actuated: false,
                 }),
+                ComponentKind::AnalogComparator {
+                    normally_closed,
+                    threshold_v,
+                } => e.contacts.push(Contact {
+                    id,
+                    nets,
+                    normally_closed: *normally_closed,
+                    operation: Operation::Analog {
+                        net: term(id, 2),
+                        threshold: *threshold_v,
+                    },
+                    pressed: false,
+                    latched: false,
+                    actuated: false,
+                }),
                 ComponentKind::RelayCoil {
                     on_delay_s,
                     off_delay_s,
@@ -318,6 +340,16 @@ impl Electric {
     /// Change live settings (pressure switch threshold, relay delays).
     pub fn retune(&mut self, id: ComponentId, kind: &ComponentKind) -> bool {
         match kind {
+            ComponentKind::AnalogComparator { threshold_v, .. } => {
+                let mut found = false;
+                for c in self.contacts.iter_mut().filter(|c| c.id == id) {
+                    if let Operation::Analog { threshold, .. } = &mut c.operation {
+                        *threshold = *threshold_v;
+                        found = true;
+                    }
+                }
+                found
+            }
             ComponentKind::PressureSwitch { threshold_bar, .. }
             | ComponentKind::VacuumSwitch { threshold_bar, .. } => {
                 let mut found = false;
@@ -361,13 +393,28 @@ impl Electric {
 
     /// One time step: operate contacts, find live networks, energize loads, run relays and
     /// write the valve solenoid states into `coils`.
-    pub fn step(&mut self, dt: f64, nodes: &[Node], marks: &[bool], coils: &mut [bool]) {
+    pub fn step(
+        &mut self,
+        dt: f64,
+        nodes: &[Node],
+        marks: &[bool],
+        analog: &[f64],
+        coils: &mut [bool],
+    ) {
         // 1. Contacts.
         for c in &mut self.contacts {
             c.actuated = match &c.operation {
                 Operation::Manual { .. } => c.pressed || c.latched,
                 Operation::Relay(l) => self.relay_closed.get(*l).copied().unwrap_or(false),
                 Operation::Limit(m) => marks.get(*m).copied().unwrap_or(false),
+                Operation::Analog { net, threshold } => {
+                    let v = net.and_then(|n| analog.get(n)).copied().unwrap_or(0.0);
+                    if c.actuated {
+                        v > threshold - ANALOG_HYSTERESIS
+                    } else {
+                        v > *threshold
+                    }
+                }
                 Operation::Pressure {
                     node,
                     threshold,

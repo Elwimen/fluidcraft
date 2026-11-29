@@ -21,6 +21,8 @@ pub enum PortRole {
     Junction,
     /// Electrical terminal (24 V control circuit).
     Electric,
+    /// Analog signal terminal (0-10 V, ±10 V for valve commands).
+    Analog,
 }
 
 /// Which kind of line a port takes. Junctions take either, but one line network never
@@ -29,6 +31,7 @@ pub enum PortRole {
 pub enum Domain {
     Pneumatic,
     Electric,
+    Analog,
     Any,
 }
 
@@ -36,6 +39,7 @@ impl PortRole {
     pub fn domain(self) -> Domain {
         match self {
             PortRole::Electric => Domain::Electric,
+            PortRole::Analog => Domain::Analog,
             PortRole::Junction => Domain::Any,
             PortRole::Supply
             | PortRole::Working
@@ -80,6 +84,9 @@ const fn port(name: &'static str, x: f32, y: f32, role: PortRole) -> PortDef {
 }
 
 pub const MAX_MARKS: usize = 8;
+
+/// The analog command input of the proportional 5/3 valve, left of its solenoid.
+pub const PROPORTIONAL_U: Point = Point::new(-50.0, 0.0);
 
 /// Where the mounted valve of a [`ComponentKind::ValveDrive`] sits, from the drive's origin.
 pub const VALVE_DRIVE_VALVE: Point = Point::new(-20.0, 60.0);
@@ -435,6 +442,42 @@ pub enum ComponentKind {
     },
     /// Valve solenoid coil; valve actuators refer to its component label (Y1 …).
     SolenoidCoil,
+    /// Analog setpoint: a fixed voltage at U, adjustable while simulating.
+    AnalogSetpoint {
+        volts: f64,
+    },
+    /// Analog pressure sensor: 0 … `range_bar` gauge pressure at P gives 0 … 10 V at U.
+    AnalogPressureSensor {
+        range_bar: f64,
+    },
+    /// Analog position sensor (displacement encoder) on the cylinder labelled `cylinder`:
+    /// 0 … 10 V at U over its stroke.
+    AnalogPositionSensor {
+        cylinder: String,
+    },
+    /// Inline analog flow sensor: 0 … `range_l_min` (ANR, 1 → 2) gives 0 … 10 V at U.
+    AnalogFlowSensor {
+        range_l_min: f64,
+    },
+    /// PID controller: Y = Kp·e + Ki·∫e + Kd·de/dt with e = W − X, limited to the output range.
+    Controller {
+        kp: f64,
+        #[serde(default)]
+        ki: f64,
+        #[serde(default)]
+        kd: f64,
+        #[serde(default = "default_out_min")]
+        out_min_v: f64,
+        #[serde(default = "default_out_max")]
+        out_max_v: f64,
+    },
+    /// Analog comparator: a 24 V contact switched while the voltage at U is above
+    /// `threshold_v`.
+    AnalogComparator {
+        #[serde(default)]
+        normally_closed: bool,
+        threshold_v: f64,
+    },
     /// Indicator lamp.
     Lamp,
 }
@@ -523,6 +566,17 @@ fn proximity(sensor: crate::ProximitySensor) -> ComponentKind {
     }
 }
 
+fn default_out_min() -> f64 {
+    -10.0
+}
+
+fn default_out_max() -> f64 {
+    10.0
+}
+
+/// Largest analog voltage magnitude anywhere, V.
+pub const MAX_VOLTS: f64 = 10.0;
+
 fn default_two_hand_window() -> f64 {
     0.5
 }
@@ -560,7 +614,7 @@ fn default_cushion_pct() -> f64 {
 }
 
 /// Library categories in palette order.
-pub const LIBRARY_CATEGORIES: [&str; 12] = [
+pub const LIBRARY_CATEGORIES: [&str; 13] = [
     "Supply",
     "Directional valves",
     "Pressure valves",
@@ -573,6 +627,7 @@ pub const LIBRARY_CATEGORIES: [&str; 12] = [
     "Measuring",
     "Lines",
     "Electrical",
+    "Analog",
 ];
 
 /// One entry in the component library palette.
@@ -756,6 +811,11 @@ impl ComponentKind {
             ComponentKind::AirMotor { .. } => &["load_nm"],
             ComponentKind::RelayCoil { .. } => &["on_delay_s", "off_delay_s"],
             ComponentKind::CounterCoil { .. } => &["preset"],
+            ComponentKind::AnalogSetpoint { .. } => &["volts"],
+            ComponentKind::AnalogPressureSensor { .. } => &["range_bar"],
+            ComponentKind::AnalogFlowSensor { .. } => &["range_l_min"],
+            ComponentKind::Controller { .. } => &["kp", "ki", "kd", "out_min_v", "out_max_v"],
+            ComponentKind::AnalogComparator { .. } => &["threshold_v"],
             _ => &[],
         }
     }
@@ -1441,6 +1501,47 @@ impl ComponentKind {
                 "Proportional pressure regulator",
                 ComponentKind::ProportionalRegulator { command_v: 4.0 },
             ),
+            e(
+                "Analog",
+                "Setpoint",
+                ComponentKind::AnalogSetpoint { volts: 5.0 },
+            ),
+            e(
+                "Analog",
+                "Pressure sensor (analog)",
+                ComponentKind::AnalogPressureSensor { range_bar: 10.0 },
+            ),
+            e(
+                "Analog",
+                "Position sensor (analog)",
+                ComponentKind::AnalogPositionSensor {
+                    cylinder: String::new(),
+                },
+            ),
+            e(
+                "Analog",
+                "Flow sensor (analog)",
+                ComponentKind::AnalogFlowSensor { range_l_min: 200.0 },
+            ),
+            e(
+                "Analog",
+                "PID controller",
+                ComponentKind::Controller {
+                    kp: 2.0,
+                    ki: 0.0,
+                    kd: 0.0,
+                    out_min_v: -10.0,
+                    out_max_v: 10.0,
+                },
+            ),
+            e(
+                "Analog",
+                "Comparator (threshold contact)",
+                ComponentKind::AnalogComparator {
+                    normally_closed: false,
+                    threshold_v: 5.0,
+                },
+            ),
             e("Lines", "Silencer", ComponentKind::Silencer),
             e("Lines", "Blanking plug", ComponentKind::Plug),
             e("Measuring", "Pressure gauge", ComponentKind::PressureGauge),
@@ -1686,6 +1787,12 @@ impl ComponentKind {
                 }
             }
             ComponentKind::CounterCoil { .. } => "Counter",
+            ComponentKind::AnalogSetpoint { .. } => "Setpoint",
+            ComponentKind::AnalogPressureSensor { .. } => "Analog pressure sensor",
+            ComponentKind::AnalogPositionSensor { .. } => "Analog position sensor",
+            ComponentKind::AnalogFlowSensor { .. } => "Analog flow sensor",
+            ComponentKind::Controller { .. } => "PID controller",
+            ComponentKind::AnalogComparator { .. } => "Analog comparator",
             ComponentKind::SolenoidCoil => "Valve solenoid",
             ComponentKind::Lamp => "Indicator lamp",
         }
@@ -1753,6 +1860,12 @@ impl ComponentKind {
             ComponentKind::Contact { .. } => "S",
             ComponentKind::PressureSwitch { .. } => "B",
             ComponentKind::RelayCoil { .. } | ComponentKind::CounterCoil { .. } => "K",
+            ComponentKind::AnalogSetpoint { .. } => "W",
+            ComponentKind::AnalogPressureSensor { .. }
+            | ComponentKind::AnalogPositionSensor { .. }
+            | ComponentKind::AnalogFlowSensor { .. } => "B",
+            ComponentKind::Controller { .. } => "N",
+            ComponentKind::AnalogComparator { .. } => "K",
             ComponentKind::SolenoidCoil => "Y",
             ComponentKind::Lamp => "H",
         }
@@ -1769,6 +1882,7 @@ impl ComponentKind {
                 | ComponentKind::VacuumSwitch { .. }
                 | ComponentKind::RelayCoil { .. }
                 | ComponentKind::CounterCoil { .. }
+                | ComponentKind::AnalogComparator { .. }
                 | ComponentKind::SolenoidCoil
                 | ComponentKind::Lamp
         )
@@ -1795,7 +1909,7 @@ impl ComponentKind {
 
     /// Port layout before rotation. Indices are stable: lines refer to ports by index.
     pub fn ports(&self) -> Vec<PortDef> {
-        use PortRole::{Electric, Exhaust, Gauge, Junction, Pilot, Supply, Working};
+        use PortRole::{Analog, Electric, Exhaust, Gauge, Junction, Pilot, Supply, Working};
         match self {
             ComponentKind::AirSupply { .. } => vec![port("1", 0.0, -20.0, Supply)],
             ComponentKind::Valve(v) => v.ports(),
@@ -1975,9 +2089,14 @@ impl ComponentKind {
                 port("3", 30.0, 20.0, Exhaust),
                 port("4", 10.0, -20.0, Working),
                 port("5", 10.0, 20.0, Exhaust),
+                port("U", PROPORTIONAL_U.x, PROPORTIONAL_U.y, Analog),
             ],
             ComponentKind::ProportionalRegulator { .. } => {
-                vec![port("1", 0.0, 30.0, Supply), port("2", 0.0, -30.0, Working)]
+                vec![
+                    port("1", 0.0, 30.0, Supply),
+                    port("2", 0.0, -30.0, Working),
+                    port("U", -30.0, 0.0, Analog),
+                ]
             }
             ComponentKind::SemiRotaryActuator { .. } | ComponentKind::AirMotor { .. } => vec![
                 port("A", -20.0, 30.0, Working),
@@ -2027,6 +2146,36 @@ impl ComponentKind {
                 port("A1", 0.0, -20.0, Electric),
                 port("A2", 0.0, 20.0, Electric),
             ],
+            ComponentKind::AnalogSetpoint { .. } | ComponentKind::AnalogPositionSensor { .. } => {
+                vec![port("U", 20.0, 0.0, Analog)]
+            }
+            ComponentKind::AnalogPressureSensor { .. } => {
+                vec![port("P", 0.0, 20.0, Gauge), port("U", 20.0, 0.0, Analog)]
+            }
+            ComponentKind::AnalogFlowSensor { .. } => vec![
+                port("1", 0.0, 30.0, Working),
+                port("2", 0.0, -30.0, Working),
+                port("U", 20.0, 0.0, Analog),
+            ],
+            ComponentKind::Controller { .. } => vec![
+                port("W", -30.0, -10.0, Analog),
+                port("X", -30.0, 10.0, Analog),
+                port("Y", 30.0, 0.0, Analog),
+            ],
+            ComponentKind::AnalogComparator {
+                normally_closed, ..
+            } => {
+                let (a, b) = if *normally_closed {
+                    ("11", "12")
+                } else {
+                    ("13", "14")
+                };
+                vec![
+                    port(a, 0.0, -20.0, Electric),
+                    port(b, 0.0, 20.0, Electric),
+                    port("U", -40.0, 0.0, Analog),
+                ]
+            }
             ComponentKind::CounterCoil { .. } => vec![
                 port("A1", 0.0, -20.0, Electric),
                 port("A2", 0.0, 20.0, Electric),
@@ -2284,6 +2433,41 @@ impl ComponentKind {
             } => {
                 range("on_delay_s", *on_delay_s, 0.0, 3600.0)?;
                 range("off_delay_s", *off_delay_s, 0.0, 3600.0)
+            }
+            ComponentKind::AnalogSetpoint { volts } => {
+                range("volts", *volts, -MAX_VOLTS, MAX_VOLTS)
+            }
+            ComponentKind::AnalogPressureSensor { range_bar } => {
+                range("range_bar", *range_bar, 0.1, 700.0)
+            }
+            ComponentKind::AnalogFlowSensor { range_l_min } => {
+                range("range_l_min", *range_l_min, 1.0, 100_000.0)
+            }
+            ComponentKind::AnalogPositionSensor { cylinder } => {
+                if cylinder.chars().count() > MAX_MARK_LABEL {
+                    Err(ModelError::InvalidValue {
+                        field: "cylinder",
+                        reason: "labels are at most 16 characters".into(),
+                    })
+                } else {
+                    Ok(())
+                }
+            }
+            ComponentKind::Controller {
+                kp,
+                ki,
+                kd,
+                out_min_v,
+                out_max_v,
+            } => {
+                range("kp", *kp, 0.0, 1000.0)?;
+                range("ki", *ki, 0.0, 1000.0)?;
+                range("kd", *kd, 0.0, 100.0)?;
+                range("out_min_v", *out_min_v, -MAX_VOLTS, MAX_VOLTS)?;
+                range("out_max_v", *out_max_v, *out_min_v, MAX_VOLTS)
+            }
+            ComponentKind::AnalogComparator { threshold_v, .. } => {
+                range("threshold_v", *threshold_v, -MAX_VOLTS, MAX_VOLTS)
             }
             ComponentKind::CounterCoil { preset } => {
                 range("preset", f64::from(*preset), 1.0, 9999.0)

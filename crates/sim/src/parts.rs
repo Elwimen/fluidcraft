@@ -879,7 +879,7 @@ impl Part {
                     set: command_v.clamp(0.0, 10.0) * 1.0e5,
                 })
             }
-            ComponentKind::FlowMeter => Part::Meter {
+            ComponentKind::FlowMeter | ComponentKind::AnalogFlowSensor { .. } => Part::Meter {
                 edge: push(edges, Edge::new(port(ports, 0), port(ports, 1), C_METER)),
                 oil: labels.oil,
             },
@@ -1158,7 +1158,13 @@ impl Part {
             | ComponentKind::RelayCoil { .. }
             | ComponentKind::CounterCoil { .. }
             | ComponentKind::SolenoidCoil
-            | ComponentKind::Lamp => Part::Static,
+            | ComponentKind::Lamp
+            | ComponentKind::AnalogComparator { .. } => Part::Static,
+            // The analog signals are solved separately (crate::analog).
+            ComponentKind::AnalogSetpoint { .. }
+            | ComponentKind::AnalogPressureSensor { .. }
+            | ComponentKind::AnalogPositionSensor { .. }
+            | ComponentKind::Controller { .. } => Part::Static,
         }
     }
 
@@ -1363,6 +1369,20 @@ impl Part {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// An analog command for a proportional valve, -1 ..= 1.
+    pub fn set_valve_command(&mut self, command: f64) {
+        if let Part::Proportional(p) = self {
+            p.command = command.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// An analog set pressure for a proportional regulator, Pa (gauge).
+    pub fn set_pressure_command(&mut self, set: f64) {
+        if let Part::Regulator(r) = self {
+            r.set = set.max(0.0);
         }
     }
 

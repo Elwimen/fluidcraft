@@ -42,7 +42,7 @@ pub enum ModelError {
     SelfConnection,
     #[error("these two ports are already connected")]
     DuplicateLine,
-    #[error("a line cannot join air ports and electrical terminals")]
+    #[error("a line cannot join air ports, 24 V terminals and analog signals")]
     MixedDomains,
     #[error("invalid value for {field}: {reason}")]
     InvalidValue { field: &'static str, reason: String },

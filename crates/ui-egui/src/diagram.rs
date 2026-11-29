@@ -45,6 +45,7 @@ fn scale(trace: &Trace) -> (f32, f32, Vec<(f32, String)>) {
             three_position: true,
         } => fixed(-1.0, 1.0, &[(-1.0, "b"), (0.0, "0"), (1.0, "a")]),
         TraceKind::Binary => fixed(0.0, 1.0, &[(0.0, "off"), (1.0, "on")]),
+        TraceKind::Voltage => fixed(-10.0, 10.0, &[(-10.0, "-10"), (0.0, "0"), (10.0, "10")]),
         TraceKind::Pressure
         | TraceKind::Vacuum
         | TraceKind::Flow
@@ -249,7 +250,7 @@ impl FluidApp {
                 TraceKind::Valve { .. } => theme.symbol_dim,
                 TraceKind::Vacuum => theme.line_vacuum,
                 TraceKind::Binary => theme.wire_live,
-                TraceKind::Speed | TraceKind::Count => theme.selected,
+                TraceKind::Speed | TraceKind::Count | TraceKind::Voltage => theme.selected,
             };
             // Switching states and counts are steps, not slopes.
             let stepped = matches!(trace.kind, TraceKind::Binary | TraceKind::Count);

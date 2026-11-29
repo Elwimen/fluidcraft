@@ -25,7 +25,7 @@
 - [x] Air preparation (filter with manual / automatic drain, separator, lubricator, dryer,
       cooler), manifold, two-hand control block, stepper modules, pneumatic counter,
       proportional 5/3 valve and pressure regulator (command set live)
-- [ ] Analog control signals wired to proportional valves (with the electronics layer)
+- [x] Analog control signals wired to proportional valves (M6)
 - [x] Displacement-step diagram panel (cylinders, optionally valves; kept after stopping)
 - [x] Configurable directional valve: 2/2, 3/2, 4/2, 5/2, 5/3 (closed / exhausted /
       pressurised centre), actuators per side (pushbutton, lever, roller, pilot, spring),
@@ -81,11 +81,11 @@ modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
 - [x] Remaining pneumatic groups: 3-fold shuttle (OR) and two-pressure (AND) groups, step
       sequencer (2-8 steps in one block), condensate drains, two-piston (tandem) cylinder,
       rodless drive with a mounted 5/2 or 5/3 valve
-- [ ] Analog control
+- [x] Analog control: analog signal wires (own domain), setpoint, analog pressure / position /
+      flow sensors, PID controller, analog comparator (24 V contact); proportional valve and
+      regulator take a U input; example: closed-loop position control
 
 ## Later (noted 2026-11-28)
-- Analog control: setpoint sources, analog pressure / flow / position sensors, wiring to
-  proportional valves; then closed-loop examples.
 - Compare timings and behaviour against a reference simulator under Wine (behaviour only).
 - Adiabatic option for air (stiffer cushions, temperature effects).
 

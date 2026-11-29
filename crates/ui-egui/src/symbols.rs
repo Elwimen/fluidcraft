@@ -225,9 +225,11 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
         }
         ComponentKind::StepperModule { .. } => b(-50.0, -20.0, 50.0, 20.0),
         ComponentKind::ProportionalValve { .. } => {
-            bounds(&ComponentKind::Valve(proportional_spec()))
+            let (min, max) = bounds(&ComponentKind::Valve(proportional_spec()));
+            let u = fluidcraft_model::component::PROPORTIONAL_U;
+            b(min.x.min(u.x - 2.0), min.y, max.x, max.y)
         }
-        ComponentKind::ProportionalRegulator { .. } => b(-22.0, -30.0, 40.0, 30.0),
+        ComponentKind::ProportionalRegulator { .. } => b(-32.0, -30.0, 40.0, 30.0),
         ComponentKind::MultiPositionCylinder { .. } => b(-62.0, -12.0, 110.0, 20.0),
         ComponentKind::FluidicMuscle { .. } => b(-42.0, -16.0, 50.0, 16.0),
         ComponentKind::VacuumGenerator { .. } => b(-30.0, -12.0, 36.0, 20.0),
@@ -266,6 +268,13 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
             b(-10.0, -20.0, 10.0, 20.0)
         }
         ComponentKind::CounterCoil { .. } => b(-10.0, -20.0, 40.0, 20.0),
+        ComponentKind::AnalogSetpoint { .. } | ComponentKind::AnalogPositionSensor { .. } => {
+            b(-14.0, -12.0, 20.0, 12.0)
+        }
+        ComponentKind::AnalogPressureSensor { .. } => b(-14.0, -12.0, 20.0, 20.0),
+        ComponentKind::AnalogFlowSensor { .. } => b(-12.0, -30.0, 20.0, 30.0),
+        ComponentKind::Controller { .. } => b(-30.0, -18.0, 30.0, 18.0),
+        ComponentKind::AnalogComparator { .. } => b(-40.0, -20.0, 8.0, 20.0),
         ComponentKind::LogicGroup { .. } => b(-50.0, -20.0, 50.0, 20.0),
         ComponentKind::StepSequencer { steps } => {
             let n = f32::from(fluidcraft_model::component::sequencer_steps(*steps));
@@ -824,6 +833,92 @@ fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bo
             pen.line((0.0, 12.0), (0.0, 20.0));
             pen.line((0.0, -12.0), (0.0, -20.0));
         }
+        ComponentKind::AnalogSetpoint { volts } => {
+            // A potentiometer: resistor with a wiper arrow.
+            pen.rect((-12.0, -4.0), (12.0, 4.0));
+            pen.flow((-8.0, 9.0), (8.0, -9.0));
+            pen.line((12.0, 0.0), (20.0, 0.0));
+            signal_caption(pen, view, Some(*volts));
+        }
+        ComponentKind::AnalogPressureSensor { .. } => {
+            sensor_box(pen, "p");
+            pen.line((0.0, 10.0), (0.0, 20.0));
+            signal_caption(pen, view, None);
+        }
+        ComponentKind::AnalogPositionSensor { cylinder } => {
+            sensor_box(pen, "s");
+            if pen.captions && !cylinder.is_empty() {
+                pen.text(
+                    (0.0, 12.0),
+                    cylinder,
+                    6.5,
+                    egui::Align2::CENTER_TOP,
+                    pen.color,
+                );
+            }
+            signal_caption(pen, view, None);
+        }
+        ComponentKind::AnalogFlowSensor { .. } => {
+            pen.line((0.0, 30.0), (0.0, 10.0));
+            pen.line((0.0, -10.0), (0.0, -30.0));
+            sensor_box(pen, "Q");
+            signal_caption(pen, view, None);
+        }
+        ComponentKind::Controller { .. } => {
+            pen.rect((-20.0, -16.0), (20.0, 16.0));
+            pen.text(
+                (0.0, -2.0),
+                "PID",
+                8.0,
+                egui::Align2::CENTER_CENTER,
+                pen.color,
+            );
+            // A small step response inside.
+            pen.polyline(&[(-12.0, 11.0), (-6.0, 11.0), (-6.0, 6.0), (12.0, 6.0)]);
+            pen.line((-30.0, -10.0), (-20.0, -10.0));
+            pen.line((-30.0, 10.0), (-20.0, 10.0));
+            pen.line((20.0, 0.0), (30.0, 0.0));
+            if pen.captions
+                && let PartView::Signal { volts } = view
+            {
+                pen.text(
+                    (22.0, -3.0),
+                    &format!("{volts:+.2} V"),
+                    6.5,
+                    egui::Align2::LEFT_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::AnalogComparator {
+            normally_closed,
+            threshold_v,
+        } => {
+            contact(
+                pen,
+                *normally_closed,
+                contact_closed(view, *normally_closed),
+            );
+            pen.dashed((-4.0, 0.0), (-20.0, 0.0));
+            pen.rect((-34.0, -6.0), (-20.0, 6.0));
+            pen.text(
+                (-27.0, 0.0),
+                "U>",
+                6.0,
+                egui::Align2::CENTER_CENTER,
+                pen.color,
+            );
+            pen.line((-40.0, 0.0), (-34.0, 0.0));
+            if pen.captions {
+                pen.text(
+                    (-27.0, -8.0),
+                    &format!("{threshold_v} V"),
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
         ComponentKind::LogicGroup { and } => {
             logic_box(
                 pen,
@@ -927,6 +1022,12 @@ fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bo
         }
         ComponentKind::ProportionalValve { command_pct, .. } => {
             valve(pen, &proportional_spec(), spool(view), open_ports);
+            // The analog command input, wired to the left solenoid.
+            let (min, _) = bounds(&ComponentKind::Valve(proportional_spec()));
+            let u = fluidcraft_model::component::PROPORTIONAL_U;
+            if u.x < min.x {
+                pen.thin_line((u.x, u.y), (min.x, u.y));
+            }
             // Proportional: a long arrow across the body.
             pen.flow((-30.0, 18.0), (70.0, -18.0));
             if pen.captions {
@@ -941,6 +1042,7 @@ fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bo
         }
         ComponentKind::ProportionalRegulator { command_v } => {
             regulator(pen, *command_v, false, true);
+            pen.thin_line((-30.0, 0.0), (-22.0, 0.0));
             pen.rect((20.0, -6.0), (28.0, 6.0));
             pen.flow((19.0, 8.0), (29.0, -8.0));
             if pen.captions {
@@ -1578,6 +1680,40 @@ fn multi_cylinder(pen: &Pen, pos: f32) {
     pen.filled_rect((-56.0, -9.0), (-52.0, 9.0));
     for x in [-50.0, -10.0, 10.0, 50.0] {
         pen.thin_line((x, 10.0), (x, 20.0));
+    }
+}
+
+/// An analog sensor: a box with what it measures and its output U on the right.
+fn sensor_box(pen: &Pen, quantity: &str) {
+    pen.rect((-12.0, -10.0), (12.0, 10.0));
+    pen.text(
+        (-4.0, 0.0),
+        quantity,
+        8.0,
+        egui::Align2::CENTER_CENTER,
+        pen.color,
+    );
+    pen.flow((2.0, 0.0), (10.0, 0.0));
+    pen.line((12.0, 0.0), (20.0, 0.0));
+}
+
+/// The signal voltage above an analog symbol: live while simulating, else `fallback`.
+fn signal_caption(pen: &Pen, view: PartView, fallback: Option<f64>) {
+    if !pen.captions {
+        return;
+    }
+    let volts = match view {
+        PartView::Signal { volts } => Some(volts),
+        _ => fallback,
+    };
+    if let Some(v) = volts {
+        pen.text(
+            (0.0, -12.0),
+            &format!("{v:+.2} V"),
+            6.5,
+            egui::Align2::CENTER_BOTTOM,
+            pen.color,
+        );
     }
 }
 
