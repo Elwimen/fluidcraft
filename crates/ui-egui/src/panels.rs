@@ -13,8 +13,8 @@ use crate::{FluidApp, Selection, Theme, symbols};
 
 /// How to use the editor: in the properties panel when nothing is selected, and under Help.
 pub(crate) const TIPS: [&str; 8] = [
-    "Drag from one port to another to lay a line.",
-    "Drag a component to move it; R or double-click rotates it.",
+    "Drag from one port to another to lay a line (Alt-drag from a junction).",
+    "Drag a component or junction to move it; R or double-click rotates it.",
     "Drag on the empty sheet to select several; Shift-click adds or removes.",
     "Ctrl+C, Ctrl+V and Ctrl+D copy, paste and duplicate.",
     "Drag a line segment to move it.",

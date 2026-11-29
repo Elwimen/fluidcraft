@@ -24,6 +24,7 @@ struct Prefs {
     library_place: Option<crate::library_place::LibraryPlace>,
     library_collapsed: Option<Vec<String>>,
     properties_place: Option<crate::properties_place::PropertiesPlace>,
+    tidy_lines: Option<bool>,
 }
 
 /// Longest preferences text accepted; anything larger is not ours.
@@ -44,6 +45,7 @@ impl FluidApp {
             library_place: Some(self.library_place),
             library_collapsed: Some(self.library_collapsed.iter().cloned().collect()),
             properties_place: Some(self.properties_place),
+            tidy_lines: Some(self.tidy_lines),
         };
         serde_json::to_string(&p).unwrap_or_default()
     }
@@ -82,6 +84,9 @@ impl FluidApp {
             if place == crate::library_place::LibraryPlace::Top {
                 self.ribbon_tab = crate::chrome::Tab::Components;
             }
+        }
+        if let Some(v) = p.tidy_lines {
+            self.tidy_lines = v;
         }
         if let Some(place) = p.properties_place {
             self.properties_place = place;

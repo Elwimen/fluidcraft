@@ -232,6 +232,35 @@ impl FluidApp {
         ))
     }
 
+    /// What happens to hand-routed lines when components `ids` move by `delta`. With Tidy
+    /// lines on, every line touching a moved component drops its hand route and the router
+    /// lays it out again. Off, a line moved at both ends keeps its shape and shifts along,
+    /// and a line moved at one end keeps its waypoints.
+    pub(crate) fn moved_line_commands(&self, ids: &[ComponentId], delta: Point) -> Vec<Command> {
+        self.editor
+            .doc
+            .lines
+            .iter()
+            .filter(|l| !l.waypoints.is_empty())
+            .filter_map(|l| {
+                let (a, b) = (ids.contains(&l.a.component), ids.contains(&l.b.component));
+                if self.tidy_lines && (a || b) {
+                    Some(Command::SetWaypoints {
+                        id: l.id,
+                        waypoints: Vec::new(),
+                    })
+                } else if a && b {
+                    Some(Command::SetWaypoints {
+                        id: l.id,
+                        waypoints: l.waypoints.iter().map(|w| w.add(delta)).collect(),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     /// Components whose symbol centre lies inside the screen rectangle `r`.
     fn components_in(&self, xf: &Xf, r: Rect) -> Vec<ComponentId> {
         self.editor
@@ -262,32 +291,7 @@ impl FluidApp {
                         pos: c.pos.add(delta),
                     })
                     .collect();
-                cmds.extend(
-                    doc.lines
-                        .iter()
-                        .filter(|l| {
-                            !l.waypoints.is_empty()
-                                && ids.contains(&l.a.component)
-                                && ids.contains(&l.b.component)
-                        })
-                        .map(|l| Command::SetWaypoints {
-                            id: l.id,
-                            waypoints: l.waypoints.iter().map(|w| w.add(delta)).collect(),
-                        }),
-                );
-                // A hand route with only one end moved would kink: let the router redo it.
-                cmds.extend(
-                    doc.lines
-                        .iter()
-                        .filter(|l| {
-                            !l.waypoints.is_empty()
-                                && ids.contains(&l.a.component) != ids.contains(&l.b.component)
-                        })
-                        .map(|l| Command::SetWaypoints {
-                            id: l.id,
-                            waypoints: Vec::new(),
-                        }),
-                );
+                cmds.extend(self.moved_line_commands(&ids, delta));
                 // A lone junction dropped onto a line joins it.
                 if let [id] = ids.as_slice()
                     && doc
@@ -370,7 +374,20 @@ impl FluidApp {
         let shift = ui.input(|i| i.modifiers.shift);
         if response.drag_started_by(egui::PointerButton::Primary) {
             let start = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
-            match self.hit(xf, start) {
+            let alt = ui.input(|i| i.modifiers.alt);
+            let mut hit = self.hit(xf, start);
+            // A junction is all port: dragging it moves it; Alt-drag draws a line from it.
+            if let Hit::Port(p) = hit
+                && !alt
+                && self
+                    .editor
+                    .doc
+                    .component(p.component)
+                    .is_some_and(|c| c.kind == ComponentKind::Junction)
+            {
+                hit = Hit::Component(p.component);
+            }
+            match hit {
                 Hit::Port(p) => self.drag = Drag::Wire { from: p },
                 Hit::Component(id) => {
                     // Dragging part of a selection moves all of it.

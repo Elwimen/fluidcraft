@@ -166,6 +166,8 @@ pub struct FluidApp {
     pub(crate) routes:
         std::collections::HashMap<fluidcraft_model::LineId, Vec<fluidcraft_model::Point>>,
     pub(crate) routes_key: Option<u64>,
+    /// Moving components re-routes the hand-routed lines attached to them.
+    pub(crate) tidy_lines: bool,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -229,6 +231,7 @@ impl FluidApp {
             properties_place: properties_place::PropertiesPlace::Right,
             routes: std::collections::HashMap::new(),
             routes_key: None,
+            tidy_lines: true,
             pending_copy: None,
         }
     }
@@ -635,6 +638,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn moving_components_tidies_lines_only_when_tidy_lines_is_on() {
+        use fluidcraft_model::Point;
+        let mut app = FluidApp::new();
+        let line = app.editor.doc.lines.first().cloned().expect("a line");
+        let bend = vec![Point::new(500.0, 500.0)];
+        app.run(Command::SetWaypoints {
+            id: line.id,
+            waypoints: bend.clone(),
+        });
+        let delta = Point::new(20.0, 0.0);
+        let one_end = [line.a.component];
+        let both_ends = [line.a.component, line.b.component];
+        let waypoints_of = |cmds: &[Command]| -> Option<Vec<Point>> {
+            cmds.iter().find_map(|c| match c {
+                Command::SetWaypoints { id, waypoints } if *id == line.id => {
+                    Some(waypoints.clone())
+                }
+                _ => None,
+            })
+        };
+
+        app.tidy_lines = true;
+        assert_eq!(
+            waypoints_of(&app.moved_line_commands(&one_end, delta)),
+            Some(Vec::new()),
+            "on: one end moved re-routes"
+        );
+        assert_eq!(
+            waypoints_of(&app.moved_line_commands(&both_ends, delta)),
+            Some(Vec::new()),
+            "on: both ends moved re-routes too"
+        );
+
+        app.tidy_lines = false;
+        assert_eq!(
+            waypoints_of(&app.moved_line_commands(&one_end, delta)),
+            None,
+            "off: one end moved keeps the hand route"
+        );
+        assert_eq!(
+            waypoints_of(&app.moved_line_commands(&both_ends, delta)),
+            Some(vec![Point::new(520.0, 500.0)]),
+            "off: both ends moved shifts the hand route along"
+        );
+        // The setting is a preference.
+        let mut b = FluidApp::new();
+        b.apply_preferences(&app.preferences());
+        assert!(!b.tidy_lines);
+    }
+
+    #[test]
     fn tidy_lines_drops_hand_routes_in_one_undo_step() {
         let mut app = FluidApp::new();
         let ids: Vec<_> = app.editor.doc.lines.iter().map(|l| l.id).collect();
@@ -648,7 +702,7 @@ mod tests {
         app.refresh_routes();
         assert!(app.routes.is_empty(), "hand routes are not auto-routed");
         app.selection = Selection::None;
-        app.tidy_lines();
+        app.tidy_now();
         assert!(app.editor.doc.lines.iter().all(|l| l.waypoints.is_empty()));
         app.refresh_routes();
         assert_eq!(app.routes.len(), ids.len(), "all lines routed again");

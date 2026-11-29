@@ -56,7 +56,7 @@ impl FluidApp {
     /// Drop the hand routes of the selected lines (a selected line, or every line touching
     /// a selected component), or of every line when nothing is selected, so the router lays
     /// them out again. One undo step.
-    pub(crate) fn tidy_lines(&mut self) {
+    pub(crate) fn tidy_now(&mut self) {
         let doc = &self.editor.doc;
         let comps = self.selected_components();
         let cmds: Vec<Command> = doc

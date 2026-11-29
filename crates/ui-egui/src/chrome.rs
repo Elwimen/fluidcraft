@@ -327,7 +327,8 @@ impl FluidApp {
                     "Arrange",
                     &[
                         ("rotate", "Rotate", "rotate", editing && comps, false),
-                        ("tidy", "Tidy lines", "tidy", editing, false),
+                        ("tidy_toggle", "Tidy lines", "tidy", true, self.tidy_lines),
+                        ("tidy", "Tidy now", "tidy", editing, false),
                         ("delete", "Delete", "delete", editing && any, false),
                         ("select_all", "Select all", "select_all", editing, false),
                     ],
@@ -945,7 +946,16 @@ impl FluidApp {
             "rotate" if editing => self.rotate_selection(),
             "delete" if editing => self.delete_selection(),
             "select_all" if editing => self.select_all(),
-            "tidy" if editing => self.tidy_lines(),
+            "tidy" if editing => self.tidy_now(),
+            "tidy_toggle" => {
+                self.tidy_lines = !self.tidy_lines;
+                self.status = if self.tidy_lines {
+                    "Tidy lines: moving a component re-routes its lines."
+                } else {
+                    "Tidy lines off: hand-routed lines keep their bends when components move."
+                }
+                .into();
+            }
             "lib_pneumatic" => {
                 self.library_medium = Medium::Pneumatic;
                 self.show_library = true;
