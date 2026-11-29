@@ -27,6 +27,18 @@ pub enum Event {
     SignIn(Vec<String>),
     /// The agent stopped or could not start.
     Failed(String),
+    /// The settings the backend offers (a model, a mode, reasoning effort), a full snapshot.
+    Options(Vec<ChoiceOption>),
+}
+
+/// A setting with a list of values: an endpoint's model, an ACP agent's model or mode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChoiceOption {
+    pub id: String,
+    pub name: String,
+    pub current: String,
+    /// (value, label)
+    pub values: Vec<(String, String)>,
 }
 
 /// A conversation entry.
@@ -59,16 +71,120 @@ pub trait Backend: Send {
     fn cancel(&mut self);
     /// Stop the agent.
     fn shutdown(&mut self);
+    /// Change one of the settings it offered in [`Event::Options`].
+    fn set_option(&mut self, _id: &str, _value: &str) -> Result<(), String> {
+        Err("this agent has no settings to change".into())
+    }
 }
 
-/// An agent FluidCraft knows how to start.
+/// Which wire protocol an endpoint speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Protocol {
+    /// OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio, many others).
+    OpenAi,
+    /// Anthropic-compatible Messages API.
+    Anthropic,
+}
+
+/// A model behind an HTTP endpoint the user configured. Its key, if it needs one, is in the
+/// system keychain under [`Endpoint::id`], never here.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Endpoint {
+    pub id: String,
+    pub name: String,
+    pub protocol: Protocol,
+    /// The base URL: `https://api.anthropic.com`, `https://api.openai.com/v1`,
+    /// `http://localhost:11434/v1` …
+    pub base_url: String,
+    pub model: String,
+    /// It needs a key (cloud services do, local servers don't).
+    #[serde(default)]
+    pub needs_key: bool,
+}
+
+impl Endpoint {
+    /// Ready-made endpoints to start from.
+    pub fn presets() -> Vec<Endpoint> {
+        let e = |id: &str, name: &str, protocol, url: &str, model: &str, key| Endpoint {
+            id: id.into(),
+            name: name.into(),
+            protocol,
+            base_url: url.into(),
+            model: model.into(),
+            needs_key: key,
+        };
+        vec![
+            e(
+                "anthropic",
+                "Anthropic",
+                Protocol::Anthropic,
+                "https://api.anthropic.com",
+                "claude-opus-5-5",
+                true,
+            ),
+            e(
+                "openai",
+                "OpenAI",
+                Protocol::OpenAi,
+                "https://api.openai.com/v1",
+                "",
+                true,
+            ),
+            e(
+                "ollama",
+                "Ollama (this computer)",
+                Protocol::OpenAi,
+                "http://localhost:11434/v1",
+                "",
+                false,
+            ),
+            e(
+                "lmstudio",
+                "LM Studio (this computer)",
+                Protocol::OpenAi,
+                "http://localhost:1234/v1",
+                "",
+                false,
+            ),
+        ]
+    }
+
+    /// The endpoint is on this computer (a key may go over plain HTTP only there).
+    pub fn is_local(&self) -> bool {
+        let rest = self
+            .base_url
+            .split_once("://")
+            .map_or(self.base_url.as_str(), |(_, r)| r);
+        let host = rest.split(['/', ':']).next().unwrap_or("");
+        matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+    }
+
+    /// Check what a user typed: a known protocol scheme, a host, a sane length.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() || self.name.len() > 80 {
+            return Err("give the endpoint a name".into());
+        }
+        let url = self.base_url.trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 300 {
+            return Err("the URL starts with https:// (or http:// for this computer)".into());
+        }
+        if self.model.len() > 200 {
+            return Err("that model name is too long".into());
+        }
+        Ok(())
+    }
+}
+
+/// An agent FluidCraft knows how to start: a coding agent's program, or a model endpoint.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentChoice {
     pub name: String,
-    /// The program and its arguments.
+    /// The program and its arguments (ACP agents).
     pub argv: Vec<String>,
-    /// Found on this computer.
+    /// Found on this computer (an endpoint always is).
     pub installed: bool,
+    /// A model endpoint instead of a program.
+    pub endpoint: Option<Endpoint>,
 }
 
 /// The note every agent gets with its session: what it is working on and how.
@@ -94,6 +210,7 @@ pub fn known_agents(on_path: impl Fn(&str) -> bool) -> Vec<AgentChoice> {
             name: (*name).to_string(),
             argv: argv.iter().map(|a| (*a).to_string()).collect(),
             installed: argv.first().is_some_and(|p| on_path(p)),
+            endpoint: None,
         })
         .collect()
 }
@@ -140,7 +257,7 @@ pub fn apply(items: &mut Vec<Item>, event: &Event) {
             how.join("; ")
         ))),
         Event::Failed(why) => items.push(Item::Notice(format!("The agent stopped: {why}"))),
-        Event::Ready { .. } | Event::TurnEnded { .. } => {}
+        Event::Ready { .. } | Event::TurnEnded { .. } | Event::Options(_) => {}
     }
 }
 
@@ -216,6 +333,18 @@ mod tests {
         if let Some(Item::Agent(t)) = items.last() {
             assert!(t.len() <= MAX_ENTRY + 4);
         }
+    }
+
+    #[test]
+    fn endpoints_check_what_the_user_typed() {
+        let mut e = Endpoint::presets().remove(0);
+        assert!(e.validate().is_ok() && !e.is_local());
+        e.base_url = "ftp://x".into();
+        assert!(e.validate().is_err());
+        e.base_url = "http://localhost:11434/v1".into();
+        assert!(e.is_local());
+        e.base_url = "http://localhost.evil.com/v1".into();
+        assert!(!e.is_local(), "only this computer counts as local");
     }
 
     #[test]

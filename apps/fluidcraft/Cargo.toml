@@ -11,6 +11,10 @@ fluidcraft-model.workspace = true
 fluidcraft-ui-egui.workspace = true
 fluidcraft-agent.workspace = true
 serde_json.workspace = true
+# The Assistant's direct model APIs: HTTPS through the system's TLS and certificates.
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default", "json"] }
+# Endpoint keys live in the system keychain, never in FluidCraft's settings.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 eframe = { workspace = true, features = ["wayland", "x11"] }
 egui.workspace = true
 solidcraft-ui-kit.workspace = true

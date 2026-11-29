@@ -16,7 +16,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use crate::assistant::{Backend, Event, SYSTEM_NOTE};
+use crate::assistant::{Backend, ChoiceOption, Event, SYSTEM_NOTE};
 
 pub const PROTOCOL_VERSION: u64 = 1;
 /// The name the Assistant gives its MCP server: not `fluidcraft`, the name a user's own setup
@@ -155,6 +155,97 @@ enum Pending {
     Initialize,
     NewSession,
     Prompt,
+    /// A settings change; the reply carries the new snapshot (or, for the legacy calls, the
+    /// value that was asked for).
+    SetOption {
+        id: String,
+        value: String,
+    },
+}
+
+/// The settings an ACP session offers: its `configOptions` (selects, flat or grouped), or the
+/// legacy `models` / `modes` lists of agents without them.
+pub fn session_options(result: &Value) -> Vec<ChoiceOption> {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    if let Some(list) = result.get("configOptions").and_then(Value::as_array) {
+        return list
+            .iter()
+            .filter(|o| o.get("type").and_then(Value::as_str).unwrap_or("select") == "select")
+            .map(|o| {
+                let mut values = Vec::new();
+                for entry in o
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    // A group holds its own options.
+                    let inner = entry.get("options").and_then(Value::as_array).cloned();
+                    for v in inner.unwrap_or_else(|| vec![entry.clone()]) {
+                        let value = text(&v, "value");
+                        let name = text(&v, "name");
+                        if !value.is_empty() {
+                            values
+                                .push((value.clone(), if name.is_empty() { value } else { name }));
+                        }
+                    }
+                }
+                ChoiceOption {
+                    id: text(o, "id"),
+                    name: text(o, "name"),
+                    current: o
+                        .get("currentValue")
+                        .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                        .unwrap_or_default(),
+                    values,
+                }
+            })
+            .filter(|o| !o.id.is_empty() && !o.values.is_empty())
+            .take(16)
+            .collect();
+    }
+    let list =
+        |key: &str, items: &str, id: &str, name: &str, current: &str, oid: &str, label: &str| {
+            let m = result.get(key)?;
+            let values: Vec<(String, String)> = m
+                .get(items)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|x| (text(x, id), text(x, name)))
+                .filter(|(v, _)| !v.is_empty())
+                .collect();
+            (!values.is_empty()).then(|| ChoiceOption {
+                id: oid.into(),
+                name: label.into(),
+                current: text(m, current),
+                values,
+            })
+        };
+    [
+        list(
+            "models",
+            "availableModels",
+            "modelId",
+            "name",
+            "currentModelId",
+            "_model",
+            "Model",
+        ),
+        list(
+            "modes",
+            "availableModes",
+            "id",
+            "name",
+            "currentModeId",
+            "_mode",
+            "Mode",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// A line from the agent, or its end.
@@ -176,6 +267,8 @@ pub struct AcpBackend {
     /// A message sent before the session was ready.
     queued: Option<String>,
     ended: bool,
+    /// The settings last offered, for the legacy calls that answer without a snapshot.
+    options: Vec<ChoiceOption>,
 }
 
 impl AcpBackend {
@@ -247,6 +340,7 @@ impl AcpBackend {
             bridge,
             queued: None,
             ended: false,
+            options: Vec::new(),
         };
         backend.request("initialize", initialize_params(), Pending::Initialize)?;
         Ok(backend)
@@ -343,6 +437,12 @@ impl AcpBackend {
                     out.push(Event::Ready {
                         agent: format!("{name} {version}").trim().to_string(),
                     });
+                    if let Some(result) = msg.get("result") {
+                        self.options = session_options(result);
+                        if !self.options.is_empty() {
+                            out.push(Event::Options(self.options.clone()));
+                        }
+                    }
                     if let Some(text) = self.queued.take()
                         && let Err(e) = self.send_prompt(&text)
                     {
@@ -352,6 +452,22 @@ impl AcpBackend {
                 None if auth => out.push(Event::SignIn(sign_in_hints(&self.init))),
                 None => out.push(Event::Failed(error_text())),
             },
+            Pending::SetOption { id, value } => {
+                if error.is_some() {
+                    out.push(Event::Notice(format!(
+                        "The agent kept its setting: {}",
+                        error_text()
+                    )));
+                } else if let Some(result) = msg
+                    .get("result")
+                    .filter(|r| r.get("configOptions").is_some())
+                {
+                    self.options = session_options(result);
+                } else if let Some(o) = self.options.iter_mut().find(|o| o.id == id) {
+                    o.current = value;
+                }
+                out.push(Event::Options(self.options.clone()));
+            }
             Pending::Prompt => {
                 if auth {
                     out.push(Event::SignIn(sign_in_hints(&self.init)));
@@ -462,6 +578,38 @@ impl Backend for AcpBackend {
         self.send_prompt(text)
     }
 
+    fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
+        let session = self.session.clone().ok_or("the agent is not ready")?;
+        if !self
+            .options
+            .iter()
+            .any(|o| o.id == id && o.values.iter().any(|(v, _)| v == value))
+        {
+            return Err("the agent does not offer that".into());
+        }
+        let pending = Pending::SetOption {
+            id: id.to_string(),
+            value: value.to_string(),
+        };
+        match id {
+            "_model" => self.request(
+                "session/set_model",
+                json!({"sessionId": session, "modelId": value}),
+                pending,
+            ),
+            "_mode" => self.request(
+                "session/set_mode",
+                json!({"sessionId": session, "modeId": value}),
+                pending,
+            ),
+            _ => self.request(
+                "session/set_config_option",
+                json!({"sessionId": session, "configId": id, "value": value}),
+                pending,
+            ),
+        }
+    }
+
     fn cancel(&mut self) {
         if let Some(session) = self.session.clone() {
             let _ = self.send(&json!({"jsonrpc": "2.0", "method": "session/cancel",
@@ -555,6 +703,32 @@ mod tests {
         let hints = sign_in_hints(&init);
         assert!(hints[0].contains("`claude-agent-acp --cli auth login`"));
         assert_eq!(hints[1], "ChatGPT opens the browser");
+    }
+
+    #[test]
+    fn session_settings_are_read_from_config_options_or_legacy_lists() {
+        let modern = json!({"configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+             "options": [{"value": "opus", "name": "Opus"}, {"group": "Other", "name": "Other",
+                "options": [{"value": "haiku", "name": "Haiku"}]}]},
+            {"id": "flag", "name": "A flag", "type": "boolean", "currentValue": true}]});
+        let o = session_options(&modern);
+        assert_eq!(o.len(), 1, "only selects");
+        assert_eq!(o[0].current, "opus");
+        assert_eq!(
+            o[0].values,
+            vec![
+                ("opus".into(), "Opus".into()),
+                ("haiku".into(), "Haiku".into())
+            ]
+        );
+        let legacy = json!({"models": {"currentModelId": "a", "availableModels": [{"modelId": "a", "name": "A"}]},
+            "modes": {"currentModeId": "ask", "availableModes": [{"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"}]}});
+        let o = session_options(&legacy);
+        assert_eq!(
+            o.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            vec!["_model", "_mode"]
+        );
     }
 
     #[test]

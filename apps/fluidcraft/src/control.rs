@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fluidcraft_agent::acp::{AcpBackend, Bridge};
+use fluidcraft_agent::api::{ApiBackend, ToolRunner};
 use fluidcraft_agent::assistant::{AgentChoice, Backend};
 use fluidcraft_agent::live::{self, ControlServer, Dispatch};
 use fluidcraft_ui_egui::FluidApp;
@@ -118,6 +119,7 @@ pub fn offer_assistant(fluid: &mut FluidApp, jobs: &Jobs) {
     let agents = fluidcraft_agent::assistant::known_agents(fluidcraft_agent::acp::on_path);
     let dispatch = jobs.dispatch(true);
     let mut endpoint: Option<ControlServer> = None;
+    let http = std::sync::Arc::new(crate::services::UreqHttp::new());
     fluid.set_assistant(
         agents,
         Box::new(move |choice: &AgentChoice| {
@@ -128,6 +130,23 @@ pub fn offer_assistant(fluid: &mut FluidApp, jobs: &Jobs) {
                         .map_err(|e| format!("the Assistant's endpoint could not start: {e}"))?,
                 );
             }
+            if let Some(model) = &choice.endpoint {
+                // A model endpoint: FluidCraft runs the tool loop; its tools reach the window
+                // through the same endpoint and gate as an ACP agent's.
+                let key = crate::services::SystemKeychain::get(&model.id);
+                let mut window: Option<live::Remote> = None;
+                let tools: ToolRunner = Box::new(move |name, args| {
+                    if window.is_none() {
+                        window = Some(live::Remote::attach_at(&live::assistant_file())?);
+                    }
+                    match &window {
+                        Some(w) => w.call(name, args),
+                        None => Err("the window is not reachable".into()),
+                    }
+                });
+                let backend = ApiBackend::start(model.clone(), key, http.clone(), tools)?;
+                return Ok(Box::new(backend) as Box<dyn Backend>);
+            }
             let bridge = Bridge {
                 cli: cli(),
                 control_file: live::assistant_file(),
@@ -135,5 +154,6 @@ pub fn offer_assistant(fluid: &mut FluidApp, jobs: &Jobs) {
             let backend = AcpBackend::start(&choice.argv, agent_folder(), bridge)?;
             Ok(Box::new(backend) as Box<dyn Backend>)
         }),
+        Some(Box::new(crate::services::SystemKeychain)),
     );
 }

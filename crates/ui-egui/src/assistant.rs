@@ -1,23 +1,35 @@
-//! The in-app Assistant: a panel where the user talks to a coding agent they already have, which
-//! works on the open circuit through FluidCraft's tools. The desktop host supplies the agents
-//! and how to start one ([`FluidApp::set_assistant`]); the tools it calls come back here
-//! through [`FluidApp::assistant_call`], the gate: they run only while the agent answers a
-//! message, replacing the circuit waits for the user's Allow, and each message is one undo step.
+//! The in-app Assistant: a panel (or its own window) where the user talks to a coding agent they
+//! already have, or to a model endpoint they set up, and it works on the open circuit through
+//! FluidCraft's tools. The desktop host supplies the agents, how to start one and the system
+//! keychain ([`FluidApp::set_assistant`]); the tools the agent calls come back here through
+//! [`FluidApp::assistant_call`], the gate: they run only while it answers a message, replacing
+//! the circuit waits for the user's Allow, and each message is one undo step.
 
 use egui::{RichText, Ui};
-use fluidcraft_agent::assistant::{self, AgentChoice, Backend, Event, Item};
+use fluidcraft_agent::assistant::{
+    self, AgentChoice, Backend, ChoiceOption, Endpoint, Event, Item, Protocol,
+};
 use serde_json::Value;
 use solidcraft_theme::Tokens;
 
-use crate::FluidApp;
+use crate::{FluidApp, markdown};
 
 /// How a tool call's answer goes back to the agent.
 pub type Reply = Box<dyn FnOnce(Result<Value, String>) + Send>;
-/// How the host starts an agent.
+/// How the host starts an agent or connects an endpoint.
 pub type Connect = Box<dyn FnMut(&AgentChoice) -> Result<Box<dyn Backend>, String>>;
+
+/// The system keychain, where endpoint keys live (never in FluidCraft's settings).
+pub trait Keychain {
+    fn save(&self, id: &str, key: &str) -> Result<(), String>;
+    fn has(&self, id: &str) -> bool;
+    fn delete(&self, id: &str) -> Result<(), String>;
+}
 
 /// Most tool calls the agent may make for one message.
 pub const MAX_CALLS_PER_MESSAGE: usize = 400;
+/// Most endpoints a user may set up.
+pub const MAX_ENDPOINTS: usize = 32;
 
 /// Tools that replace the whole circuit: they wait for the user's answer.
 fn replaces_circuit(tool: &str) -> bool {
@@ -39,22 +51,41 @@ struct Parked {
     reply: Reply,
 }
 
+/// The endpoint being added or edited, with the key typed for it (kept only until saved).
+struct Draft {
+    endpoint: Endpoint,
+    /// Index of the endpoint it edits, or none for a new one.
+    editing: Option<usize>,
+    key: String,
+}
+
 #[derive(Default)]
 pub struct Assistant {
     pub open: bool,
+    /// In its own window instead of the side panel.
+    pub detached: bool,
+    /// The coding agents FluidCraft knows (from the host).
     pub agents: Vec<AgentChoice>,
+    /// The model endpoints the user set up (saved with the preferences, keys excepted).
+    pub endpoints: Vec<Endpoint>,
     pub selected: usize,
     connect: Option<Connect>,
+    keychain: Option<Box<dyn Keychain>>,
     backend: Option<Box<dyn Backend>>,
     pub status: Option<Status>,
+    pub options: Vec<ChoiceOption>,
     pub items: Vec<Item>,
     pub draft: String,
+    /// Tell the agent what is selected on the sheet with the next message.
+    pub attach_selection: bool,
     pub in_turn: bool,
     /// The undo depth when the message was sent.
     mark: Option<usize>,
     calls: usize,
     parked: Vec<Parked>,
     next_id: u64,
+    editor: Option<Draft>,
+    show_endpoints: bool,
 }
 
 impl Assistant {
@@ -65,14 +96,35 @@ impl Assistant {
     fn status(&self) -> Status {
         self.status.clone().unwrap_or(Status::Off)
     }
+
+    /// Coding agents first, then the user's endpoints.
+    pub fn choices(&self) -> Vec<AgentChoice> {
+        self.agents
+            .iter()
+            .cloned()
+            .chain(self.endpoints.iter().map(|e| AgentChoice {
+                name: e.name.clone(),
+                argv: Vec::new(),
+                installed: true,
+                endpoint: Some(e.clone()),
+            }))
+            .collect()
+    }
 }
 
 impl FluidApp {
-    /// Offer the Assistant (desktop): the agents FluidCraft knows, and how to start one.
-    pub fn set_assistant(&mut self, agents: Vec<AgentChoice>, connect: Connect) {
+    /// Offer the Assistant (desktop): the coding agents FluidCraft knows, how to start one or
+    /// connect an endpoint, and the system keychain for endpoint keys.
+    pub fn set_assistant(
+        &mut self,
+        agents: Vec<AgentChoice>,
+        connect: Connect,
+        keychain: Option<Box<dyn Keychain>>,
+    ) {
         self.assistant.selected = agents.iter().position(|a| a.installed).unwrap_or(0);
         self.assistant.agents = agents;
         self.assistant.connect = Some(connect);
+        self.assistant.keychain = keychain;
     }
 
     pub(crate) fn toggle_assistant(&mut self) {
@@ -158,7 +210,12 @@ impl FluidApp {
     }
 
     fn connect_agent(&mut self) {
-        let Some(choice) = self.assistant.agents.get(self.assistant.selected).cloned() else {
+        let Some(choice) = self
+            .assistant
+            .choices()
+            .get(self.assistant.selected)
+            .cloned()
+        else {
             return;
         };
         if !choice.installed {
@@ -176,6 +233,7 @@ impl FluidApp {
         match started {
             Ok(b) => {
                 self.assistant.backend = Some(b);
+                self.assistant.options.clear();
                 self.assistant.status = Some(Status::Starting);
             }
             Err(e) => {
@@ -190,7 +248,29 @@ impl FluidApp {
             b.shutdown();
         }
         self.end_turn();
+        self.assistant.options.clear();
         self.assistant.status = Some(Status::Off);
+    }
+
+    /// What is selected on the sheet, for the agent.
+    fn selection_note(&self) -> Option<String> {
+        let ids = self.selected_components();
+        if ids.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.editor.doc.component(*id))
+            .map(|c| {
+                let label = if c.label.is_empty() {
+                    "(no label)"
+                } else {
+                    &c.label
+                };
+                format!("{label} (id {}, {})", c.id.0, c.kind.display_name())
+            })
+            .collect();
+        Some(format!("[Selected on the sheet: {}]", parts.join(", ")))
     }
 
     fn send_message(&mut self) {
@@ -204,13 +284,17 @@ impl FluidApp {
         if self.assistant.backend.is_none() {
             return;
         }
+        let prompt = match (self.assistant.attach_selection, self.selection_note()) {
+            (true, Some(note)) => format!("{note}\n\n{text}"),
+            _ => text.clone(),
+        };
         self.assistant.draft.clear();
-        self.assistant.items.push(Item::User(text.clone()));
+        self.assistant.items.push(Item::User(prompt.clone()));
         self.assistant.mark = Some(self.editor.undo_depth());
         self.assistant.calls = 0;
         self.assistant.in_turn = true;
         let sent = match &mut self.assistant.backend {
-            Some(b) => b.prompt(&text),
+            Some(b) => b.prompt(&prompt),
             None => Err("not connected".into()),
         };
         if let Err(e) = sent {
@@ -229,8 +313,9 @@ impl FluidApp {
             assistant::apply(&mut self.assistant.items, event);
             match event {
                 Event::Ready { agent } => {
-                    self.assistant.status = Some(Status::Ready(agent.clone()))
+                    self.assistant.status = Some(Status::Ready(agent.clone()));
                 }
+                Event::Options(o) => self.assistant.options = o.clone(),
                 Event::TurnEnded { .. } => self.end_turn(),
                 Event::SignIn(_) => {
                     self.end_turn();
@@ -256,7 +341,26 @@ impl FluidApp {
         }
     }
 
-    /// The Assistant panel's contents.
+    /// The Assistant as its own window, when popped out.
+    pub(crate) fn assistant_window(&mut self, ctx: &egui::Context) {
+        if !(self.assistant.open && self.assistant.detached) {
+            return;
+        }
+        let id = egui::ViewportId::from_hash_of("fluidcraft_assistant");
+        let builder = egui::ViewportBuilder::default()
+            .with_title("FluidCraft Assistant")
+            .with_inner_size([420.0, 640.0])
+            .with_min_inner_size([300.0, 360.0]);
+        ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                // Closing the window docks the Assistant again.
+                self.assistant.detached = false;
+            }
+            egui::CentralPanel::default().show(ctx, |ui| self.assistant_panel(ui));
+        });
+    }
+
+    /// The Assistant's contents (side panel or window).
     pub(crate) fn assistant_panel(&mut self, ui: &mut Ui) {
         let t = Tokens::get();
         ui.horizontal(|ui| {
@@ -265,11 +369,24 @@ impl FluidApp {
                 if ui.button("Close").clicked() {
                     self.assistant.open = false;
                 }
+                let label = if self.assistant.detached {
+                    "Dock"
+                } else {
+                    "Pop out"
+                };
+                if ui.button(label).clicked() {
+                    self.assistant.detached = !self.assistant.detached;
+                }
             });
         });
         self.agent_row(ui, &t);
+        self.option_row(ui);
+        if self.assistant.show_endpoints {
+            ui.separator();
+            self.endpoints_ui(ui, &t);
+        }
         ui.separator();
-        let bottom = 120.0;
+        let bottom = 140.0;
         let height = (ui.available_height() - bottom).max(80.0);
         egui::ScrollArea::vertical()
             .max_height(height)
@@ -281,16 +398,13 @@ impl FluidApp {
     }
 
     fn agent_row(&mut self, ui: &mut Ui, t: &Tokens) {
-        let names: Vec<String> = self
-            .assistant
-            .agents
+        let choices = self.assistant.choices();
+        let names: Vec<String> = choices
             .iter()
-            .map(|a| {
-                if a.installed {
-                    a.name.clone()
-                } else {
-                    format!("{} (not installed)", a.name)
-                }
+            .map(|a| match (&a.endpoint, a.installed) {
+                (Some(_), _) => format!("{} (endpoint)", a.name),
+                (None, true) => a.name.clone(),
+                (None, false) => format!("{} (not installed)", a.name),
             })
             .collect();
         let connected = self.assistant.backend.is_some();
@@ -316,6 +430,9 @@ impl FluidApp {
             } else if ui.button("Connect").clicked() {
                 self.connect_agent();
             }
+            if ui.button("Endpoints").clicked() {
+                self.assistant.show_endpoints = !self.assistant.show_endpoints;
+            }
         });
         let (text, colour) = match self.assistant.status() {
             Status::Off => ("Not connected".to_string(), t.text_dim),
@@ -326,13 +443,222 @@ impl FluidApp {
         ui.label(RichText::new(text).small().color(colour));
     }
 
+    /// The agent's or endpoint's settings: model, mode, reasoning effort …
+    fn option_row(&mut self, ui: &mut Ui) {
+        let mut change = None;
+        ui.horizontal_wrapped(|ui| {
+            for o in &self.assistant.options {
+                let current = o
+                    .values
+                    .iter()
+                    .find(|(v, _)| *v == o.current)
+                    .map_or(o.current.clone(), |(_, l)| l.clone());
+                ui.label(RichText::new(&o.name).small());
+                egui::ComboBox::from_id_salt(("assistant_option", &o.id))
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (value, label) in &o.values {
+                            if ui.selectable_label(*value == o.current, label).clicked() {
+                                change = Some((o.id.clone(), value.clone()));
+                            }
+                        }
+                    });
+            }
+        });
+        if let Some((id, value)) = change
+            && let Some(b) = &mut self.assistant.backend
+            && let Err(e) = b.set_option(&id, &value)
+        {
+            self.assistant.items.push(Item::Notice(e));
+        }
+    }
+
+    /// The user's model endpoints: list, add from a preset, edit, remove; keys go to the
+    /// system keychain.
+    fn endpoints_ui(&mut self, ui: &mut Ui, t: &Tokens) {
+        if self.assistant.editor.is_some() {
+            self.endpoint_form(ui, t);
+            return;
+        }
+        let mut edit = None;
+        let mut remove = None;
+        for (i, e) in self.assistant.endpoints.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(&e.name);
+                ui.label(RichText::new(&e.base_url).small().color(t.text_dim));
+                if ui.small_button("Edit").clicked() {
+                    edit = Some(i);
+                }
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            let e = self.assistant.endpoints.remove(i);
+            if let Some(k) = &self.assistant.keychain {
+                let _ = k.delete(&e.id);
+            }
+            self.assistant.selected = 0;
+        }
+        if let Some(i) = edit
+            && let Some(e) = self.assistant.endpoints.get(i)
+        {
+            self.assistant.editor = Some(Draft {
+                endpoint: e.clone(),
+                editing: Some(i),
+                key: String::new(),
+            });
+        }
+        if self.assistant.endpoints.len() < MAX_ENDPOINTS {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Add:");
+                for preset in Endpoint::presets() {
+                    if ui.small_button(&preset.name).clicked() {
+                        let mut e = preset.clone();
+                        e.id = self.fresh_endpoint_id(&preset.id);
+                        self.assistant.editor = Some(Draft {
+                            endpoint: e,
+                            editing: None,
+                            key: String::new(),
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    fn fresh_endpoint_id(&self, base: &str) -> String {
+        let taken = |id: &str| self.assistant.endpoints.iter().any(|e| e.id == id);
+        if !taken(base) {
+            return base.to_string();
+        }
+        (2..)
+            .map(|n| format!("{base}-{n}"))
+            .find(|id| !taken(id))
+            .unwrap_or_else(|| base.to_string())
+    }
+
+    fn endpoint_form(&mut self, ui: &mut Ui, t: &Tokens) {
+        let has_key = self.assistant.editor.as_ref().is_some_and(|d| {
+            self.assistant
+                .keychain
+                .as_ref()
+                .is_some_and(|k| k.has(&d.endpoint.id))
+        });
+        let Some(draft) = &mut self.assistant.editor else {
+            return;
+        };
+        let mut save = false;
+        let mut cancel = false;
+        egui::Grid::new("endpoint_form")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Name");
+                ui.text_edit_singleline(&mut draft.endpoint.name);
+                ui.end_row();
+                ui.label("Speaks");
+                egui::ComboBox::from_id_salt("endpoint_protocol")
+                    .selected_text(match draft.endpoint.protocol {
+                        Protocol::OpenAi => "OpenAI-compatible",
+                        Protocol::Anthropic => "Anthropic-compatible",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut draft.endpoint.protocol,
+                            Protocol::OpenAi,
+                            "OpenAI-compatible",
+                        );
+                        ui.selectable_value(
+                            &mut draft.endpoint.protocol,
+                            Protocol::Anthropic,
+                            "Anthropic-compatible",
+                        );
+                    });
+                ui.end_row();
+                ui.label("URL");
+                ui.text_edit_singleline(&mut draft.endpoint.base_url);
+                ui.end_row();
+                ui.label("Model");
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.endpoint.model)
+                        .hint_text("empty: pick from the endpoint's list"),
+                );
+                ui.end_row();
+                ui.label("Key");
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut draft.endpoint.needs_key, "needs a key");
+                    if draft.endpoint.needs_key {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut draft.key)
+                                .password(true)
+                                .hint_text(if has_key {
+                                    "a key is saved (type to replace)"
+                                } else {
+                                    "paste the key"
+                                }),
+                        );
+                    }
+                });
+                ui.end_row();
+            });
+        ui.label(
+            RichText::new("Keys go to the system keychain, never into FluidCraft's settings.")
+                .small()
+                .color(t.text_dim),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                save = true;
+            }
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+        });
+        if cancel {
+            self.assistant.editor = None;
+            return;
+        }
+        if !save {
+            return;
+        }
+        let Some(draft) = self.assistant.editor.take() else {
+            return;
+        };
+        if let Err(e) = draft.endpoint.validate() {
+            self.assistant.items.push(Item::Notice(e));
+            self.assistant.editor = Some(draft);
+            return;
+        }
+        if !draft.key.trim().is_empty() {
+            let saved = match &self.assistant.keychain {
+                Some(k) => k.save(&draft.endpoint.id, draft.key.trim()),
+                None => Err("no system keychain here".into()),
+            };
+            if let Err(e) = saved {
+                self.assistant
+                    .items
+                    .push(Item::Notice(format!("The key was not saved: {e}")));
+            }
+        }
+        match draft.editing {
+            Some(i) if i < self.assistant.endpoints.len() => {
+                if let Some(slot) = self.assistant.endpoints.get_mut(i) {
+                    *slot = draft.endpoint;
+                }
+            }
+            _ => self.assistant.endpoints.push(draft.endpoint),
+        }
+    }
+
     fn conversation(&mut self, ui: &mut Ui, t: &Tokens) {
         if self.assistant.items.is_empty() {
             ui.label(
                 RichText::new(
                     "Ask the assistant to build, change or test the circuit, for example \
                      \"add a pressure gauge on the cylinder's A line and run it\". It works on \
-                     the circuit in this window; each message is one undo step.",
+                     the circuit in this window; each message is one undo step. Pick a coding \
+                     agent you have, or set up a model endpoint under Endpoints.",
                 )
                 .color(t.text_dim),
             );
@@ -349,9 +675,7 @@ impl FluidApp {
                             ui.add(egui::Label::new(text.as_str()).wrap());
                         });
                 }
-                Item::Agent(text) => {
-                    ui.add(egui::Label::new(text.as_str()).wrap().selectable(true));
-                }
+                Item::Agent(text) => markdown::show(ui, text),
                 Item::Thought(text) => {
                     let short: String = text.chars().take(300).collect();
                     ui.label(RichText::new(short).small().italics().color(t.text_dim));
@@ -423,6 +747,7 @@ impl FluidApp {
             self.send_message();
             edit.request_focus();
         }
+        let selected = !self.selected_components().is_empty();
         ui.horizontal(|ui| {
             if busy {
                 if ui.button("Stop").clicked() {
@@ -441,13 +766,17 @@ impl FluidApp {
             {
                 self.send_message();
             }
+            ui.add_enabled(
+                selected,
+                egui::Checkbox::new(&mut self.assistant.attach_selection, "Attach selection"),
+            );
             if !self.assistant.items.is_empty() && !busy && ui.button("Clear").clicked() {
                 self.assistant.items.clear();
             }
         });
     }
 
-    /// The Assistant's state for agents and tests: whether a message is being answered.
+    /// The Assistant is answering a message.
     pub fn assistant_busy(&self) -> bool {
         self.assistant.in_turn
     }
@@ -462,13 +791,17 @@ mod tests {
     /// A backend that answers each message by itself, for the gate's tests.
     struct Scripted {
         events: Vec<Event>,
+        prompts: Arc<Mutex<Vec<String>>>,
     }
 
     impl Backend for Scripted {
         fn poll(&mut self) -> Vec<Event> {
             std::mem::take(&mut self.events)
         }
-        fn prompt(&mut self, _text: &str) -> Result<(), String> {
+        fn prompt(&mut self, text: &str) -> Result<(), String> {
+            if let Ok(mut p) = self.prompts.lock() {
+                p.push(text.to_string());
+            }
             self.events.push(Event::Ready {
                 agent: "stub".into(),
             });
@@ -478,17 +811,47 @@ mod tests {
         fn shutdown(&mut self) {}
     }
 
-    fn app() -> FluidApp {
+    struct MemoryKeys(Mutex<Vec<(String, String)>>);
+
+    impl Keychain for MemoryKeys {
+        fn save(&self, id: &str, key: &str) -> Result<(), String> {
+            self.0
+                .lock()
+                .map_err(|_| "lock")?
+                .push((id.into(), key.into()));
+            Ok(())
+        }
+        fn has(&self, id: &str) -> bool {
+            self.0.lock().is_ok_and(|k| k.iter().any(|(i, _)| i == id))
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.0.lock().map_err(|_| "lock")?.retain(|(i, _)| i != id);
+            Ok(())
+        }
+    }
+
+    fn app_with(prompts: Arc<Mutex<Vec<String>>>) -> FluidApp {
         let mut app = FluidApp::new();
         app.set_assistant(
             vec![AgentChoice {
                 name: "Stub".into(),
                 argv: vec!["stub".into()],
                 installed: true,
+                endpoint: None,
             }],
-            Box::new(|_| Ok(Box::new(Scripted { events: Vec::new() }) as Box<dyn Backend>)),
+            Box::new(move |_| {
+                Ok(Box::new(Scripted {
+                    events: Vec::new(),
+                    prompts: prompts.clone(),
+                }) as Box<dyn Backend>)
+            }),
+            Some(Box::new(MemoryKeys(Mutex::new(Vec::new())))),
         );
         app
+    }
+
+    fn app() -> FluidApp {
+        app_with(Arc::new(Mutex::new(Vec::new())))
     }
 
     type Got = Arc<Mutex<Option<Result<Value, String>>>>;
@@ -559,5 +922,33 @@ mod tests {
             take(&got).is_some_and(|r| r.is_err()),
             "a question left open when the message ends is declined"
         );
+    }
+
+    #[test]
+    fn the_selection_goes_with_the_message_when_attached() {
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let mut app = app_with(prompts.clone());
+        let first = app.editor.doc.components.first().map(|c| c.id);
+        if let Some(id) = first {
+            app.selection = crate::Selection::Component(id);
+        }
+        app.assistant.attach_selection = true;
+        app.assistant.draft = "what is this?".into();
+        app.send_message();
+        let sent = prompts.lock().map(|p| p.clone()).unwrap_or_default();
+        assert!(sent[0].starts_with("[Selected on the sheet: "), "{sent:?}");
+        assert!(sent[0].ends_with("what is this?"));
+    }
+
+    #[test]
+    fn endpoints_are_offered_after_the_agents_and_their_ids_stay_unique() {
+        let mut app = app();
+        let mut e = Endpoint::presets().remove(2);
+        e.id = app.fresh_endpoint_id("ollama");
+        app.assistant.endpoints.push(e);
+        assert_eq!(app.fresh_endpoint_id("ollama"), "ollama-2");
+        let choices = app.assistant.choices();
+        assert_eq!(choices.len(), 2);
+        assert!(choices[1].endpoint.is_some());
     }
 }

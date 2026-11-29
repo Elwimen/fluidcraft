@@ -18,6 +18,7 @@ mod chrome;
 mod diagram;
 mod edit;
 mod glyphs;
+mod markdown;
 pub use fluidcraft_model::examples;
 mod icons;
 mod panels;
@@ -31,6 +32,7 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 use fluidcraft_model::{Command, ComponentId, ComponentKind, Document, Editor, LineId, Point};
 use fluidcraft_sim::Simulation;
 
+pub use assistant::Keychain;
 pub use prefs::PREFS_KEY;
 pub use theme::Theme;
 use view::View;
@@ -518,6 +520,7 @@ impl FluidApp {
         if let Some(a) = self.menus(&ctx) {
             action = Some(a);
         }
+        self.assistant_window(&ctx);
         if self.integrated_titlebar {
             // Without OS decorations the window's edges resize it.
             solidcraft_ui_kit::window_chrome::resize_zones(ui);
@@ -569,7 +572,7 @@ impl FluidApp {
                 .inner_margin(margin);
             container.show_edge(ui, panel, frame, |ui| self.library(ui, theme));
         }
-        if self.assistant.open {
+        if self.assistant.open && !self.assistant.detached {
             let panel = container
                 .edge("assistant", kit::Edge::Right)
                 .default_size(360.0)

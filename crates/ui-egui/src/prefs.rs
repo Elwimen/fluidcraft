@@ -18,10 +18,12 @@ struct Prefs {
     show_port_numbers: Option<bool>,
     sim_speed: Option<f64>,
     agent_control: Option<bool>,
+    /// The Assistant's model endpoints (their keys are in the system keychain, not here).
+    endpoints: Option<Vec<fluidcraft_agent::assistant::Endpoint>>,
 }
 
 /// Longest preferences text accepted; anything larger is not ours.
-const MAX_PREFS: usize = 4096;
+const MAX_PREFS: usize = 64 * 1024;
 
 impl FluidApp {
     /// The preferences as JSON, for the host to store.
@@ -33,6 +35,7 @@ impl FluidApp {
             show_port_numbers: Some(self.show_port_numbers),
             sim_speed: Some(self.sim_speed),
             agent_control: Some(self.agent_control),
+            endpoints: Some(self.assistant.endpoints.clone()),
         };
         serde_json::to_string(&p).unwrap_or_default()
     }
@@ -61,6 +64,13 @@ impl FluidApp {
         }
         if let Some(v) = p.agent_control {
             self.agent_control = v;
+        }
+        if let Some(list) = p.endpoints {
+            self.assistant.endpoints = list
+                .into_iter()
+                .filter(|e| e.validate().is_ok() && !e.id.is_empty() && e.id.len() <= 64)
+                .take(crate::assistant::MAX_ENDPOINTS)
+                .collect();
         }
         if let Some(v) = p.sim_speed
             && v.is_finite()

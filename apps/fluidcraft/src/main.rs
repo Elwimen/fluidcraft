@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod control;
+mod services;
 
 use std::path::{Path, PathBuf};
 

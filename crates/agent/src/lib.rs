@@ -13,6 +13,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod acp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod api;
 pub mod assistant;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod live;
