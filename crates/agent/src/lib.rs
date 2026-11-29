@@ -11,6 +11,8 @@
 )]
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod live;
 pub mod mcp;
 pub mod session;
 pub mod tools;

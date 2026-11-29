@@ -22,7 +22,8 @@ const INVALID_PARAMS: i64 = -32602;
 pub const MAX_LINE: usize = 8 << 20;
 
 const INSTRUCTIONS: &str = "FluidCraft designs and simulates pneumatic, hydraulic and 24 V \
-electro-pneumatic circuits. Start with load_example or new_circuit; library lists component \
+electro-pneumatic circuits. Tools act on a headless circuit; attach_window switches them to the \
+circuit open in the user's FluidCraft window. Start with load_example or new_circuit; library lists component \
 kinds and their ports; add_component and connect build the circuit (or execute runs any editor \
 command); inspect shows it. To simulate: simulate_start, operate valves (pressed true, run, \
 pressed false), simulate_run for some seconds, read the states; simulate_stop before editing \
@@ -32,6 +33,9 @@ file text to save.";
 pub struct Server {
     session: Session,
     initialized: bool,
+    /// While attached, tools run in the FluidCraft window instead of the headless session.
+    #[cfg(not(target_arch = "wasm32"))]
+    window: Option<crate::live::Remote>,
 }
 
 impl Default for Server {
@@ -84,6 +88,8 @@ impl Server {
         Self {
             session: Session::new(),
             initialized: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            window: None,
         }
     }
 
@@ -169,13 +175,17 @@ impl Server {
                 )
             }
             "ping" => reply(id, json!({})),
-            "tools/list" => reply(id, json!({"tools": tools::definitions()})),
+            "tools/list" => {
+                let mut list = tools::definitions();
+                list.extend(window_tools());
+                reply(id, json!({"tools": list}))
+            }
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return Some(error(id, INVALID_PARAMS, "tools/call needs a name"));
                 };
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let result = match tools::call(&mut self.session, name, &args) {
+                let result = match self.call(name, &args) {
                     Ok(value) => json!({"content": [{"type": "text", "text": value.to_string()}],
                         "structuredContent": value_object(value), "isError": false}),
                     Err(message) => {
@@ -190,9 +200,46 @@ impl Server {
         })
     }
 
+    /// Run a tool: in the attached window, or in the headless session.
+    fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match name {
+                "attach_window" => {
+                    let remote = crate::live::Remote::attach()?;
+                    let circuit = remote.call("inspect", &json!({}))?;
+                    self.window = Some(remote);
+                    return Ok(json!({"attached": true, "circuit": circuit}));
+                }
+                "detach_window" => {
+                    let was = self.window.take().is_some();
+                    return Ok(json!({"detached": was}));
+                }
+                _ => {}
+            }
+            if let Some(remote) = &self.window {
+                return remote.call(name, args);
+            }
+        }
+        tools::call(&mut self.session, name, args)
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.initialized
     }
+}
+
+/// The tools that switch between the headless session and a FluidCraft window.
+fn window_tools() -> Vec<Value> {
+    if cfg!(target_arch = "wasm32") {
+        return Vec::new();
+    }
+    vec![
+        json!({"name": "attach_window", "description": "Work on the circuit open in the FluidCraft window (it must allow agent control: Settings, Allow agent control). Every tool then acts there, visibly and in its undo history, until detach_window.",
+            "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "detach_window", "description": "Go back to the headless circuit.",
+            "inputSchema": {"type": "object", "properties": {}}}),
+    ]
 }
 
 /// MCP's structured content must be an object: arrays are wrapped.

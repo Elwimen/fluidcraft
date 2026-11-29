@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 fluidcraft-model.workspace = true
 fluidcraft-sim.workspace = true
+fluidcraft-agent.workspace = true
 egui.workspace = true
 solidcraft-ui-kit.workspace = true
 solidcraft-theme.workspace = true

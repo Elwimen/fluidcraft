@@ -70,12 +70,14 @@ modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
 - Compare timings and behaviour against a reference simulator under Wine (behaviour only).
 - Adiabatic option for air (stiffer cushions, temperature effects).
 
-## M4: agents (headless done)
+## M4: agents
 - [x] `fluidcraft-agent`: headless session (editor + simulation), tools, MCP server (JSON-RPC 2.0
       over stdio): examples, library, inspect, add/connect/execute/undo, simulate start / run /
       operate / read / stop, state diagram CSV. Circuits travel as text; no file access.
 - [x] `fluidcraft-cli`: `mcp`, `examples`, `example NAME -o FILE`, `inspect FILE`,
       `run FILE --seconds S --press LABEL@T --release LABEL@T --csv OUT`
-- [ ] Live control of the running desktop editor (authenticated loopback, like SolidCraft /
-      PCBCraft), so an agent's edits appear in the window and share its undo history
+- [x] Live control of the desktop window: Settings > Allow agent control (or
+      `fluidcraft --allow-agents` for one run) listens on loopback with a 256-bit token in a
+      user-only control file; MCP `attach_window` / `detach_window`. Edits show at once and
+      share the window's undo history; simulation start/stop go through the window.
 - [ ] Retune parameters while simulating (live settings) and pause/step over MCP

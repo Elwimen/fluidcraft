@@ -11,6 +11,7 @@
 )]
 #![forbid(unsafe_code)]
 
+mod agent;
 mod canvas;
 mod chrome;
 mod diagram;
@@ -133,6 +134,13 @@ pub struct FluidApp {
     pub(crate) theme_chosen: bool,
     /// Simulation speed (fraction of real time) for the next run and the running one.
     pub(crate) sim_speed: f64,
+    /// Agents may control this window (a saved choice, off by default) …
+    pub(crate) agent_control: bool,
+    /// … if the host can listen for them (the desktop app), and whether it is listening.
+    pub(crate) agent_control_available: bool,
+    pub(crate) agent_control_listening: bool,
+    /// Allowed by a start-up flag, for this run only (not saved).
+    pub(crate) agent_control_this_run: bool,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
     pending_copy: Option<String>,
 }
@@ -180,6 +188,10 @@ impl FluidApp {
             installed: false,
             theme_chosen: false,
             sim_speed: 1.0,
+            agent_control: false,
+            agent_control_available: false,
+            agent_control_listening: false,
+            agent_control_this_run: false,
             pending_copy: None,
         }
     }

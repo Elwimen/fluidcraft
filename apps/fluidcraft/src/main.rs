@@ -1,5 +1,6 @@
 //! FluidCraft desktop app: an eframe window around `fluidcraft-ui-egui`, plus native file
-//! dialogs. `fluidcraft [circuit.fluidcraft.json]` opens a circuit at startup.
+//! dialogs. `fluidcraft [--allow-agents] [circuit.fluidcraft.json]` opens a circuit at startup;
+//! `--allow-agents` lets agents control the window (Settings › Allow agent control).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -10,6 +11,8 @@
 )]
 #![forbid(unsafe_code)]
 
+mod control;
+
 use std::path::{Path, PathBuf};
 
 use fluidcraft_model::document::MAX_FILE_BYTES;
@@ -19,6 +22,8 @@ struct App {
     fluid: FluidApp,
     path: Option<PathBuf>,
     title: String,
+    /// Listening for agents, while the user allows it (Settings).
+    control: Option<control::Control>,
 }
 
 fn file_name_of(p: &Path) -> String {
@@ -103,6 +108,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.agent_control(ui.ctx());
         if let Some(action) = self.fluid.ui(ui) {
             self.handle(action);
         }
@@ -119,6 +125,29 @@ impl eframe::App for App {
     }
 }
 
+impl App {
+    /// Start or stop listening for agents as the user's setting says, and run their calls.
+    fn agent_control(&mut self, ctx: &egui::Context) {
+        let wanted = self.fluid.agent_control_wanted();
+        match (&self.control, wanted) {
+            (None, true) => match control::Control::start(ctx) {
+                Ok(c) => self.control = Some(c),
+                Err(e) => {
+                    self.fluid
+                        .set_status(format!("Agent control could not start: {e}"));
+                }
+            },
+            (Some(_), false) => self.control = None,
+            _ => {}
+        }
+        self.fluid
+            .set_agent_control_listening(self.control.is_some());
+        if let Some(c) = &self.control {
+            c.run_pending(&mut self.fluid);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -128,12 +157,22 @@ fn main() -> eframe::Result {
             .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
     };
-    let start = std::env::args_os().nth(1).map(PathBuf::from);
+    // `--allow-agents` turns agent control on (as Settings does); anything else is a circuit.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let allow_agents = args.iter().any(|a| a == "--allow-agents");
+    let start = args
+        .into_iter()
+        .find(|a| a != "--allow-agents")
+        .map(PathBuf::from);
     eframe::run_native(
         "FluidCraft",
         options,
         Box::new(move |cc| {
             let mut fluid = FluidApp::new();
+            fluid.set_agent_control_available(true);
+            if allow_agents {
+                fluid.allow_agent_control_for_this_run();
+            }
             if let Some(text) = cc.storage.and_then(|s| s.get_string(PREFS_KEY)) {
                 fluid.apply_preferences(&text);
             }
@@ -141,6 +180,7 @@ fn main() -> eframe::Result {
                 fluid,
                 path: None,
                 title: String::new(),
+                control: None,
             };
             if let Some(p) = start {
                 app.open_path(p);

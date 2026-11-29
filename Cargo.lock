@@ -1071,9 +1071,11 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "fluidcraft-agent",
  "fluidcraft-model",
  "fluidcraft-ui-egui",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]
@@ -1082,6 +1084,7 @@ version = "0.1.0"
 dependencies = [
  "fluidcraft-model",
  "fluidcraft-sim",
+ "getrandom",
  "serde_json",
 ]
 
@@ -1115,6 +1118,7 @@ name = "fluidcraft-ui-egui"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "fluidcraft-agent",
  "fluidcraft-model",
  "fluidcraft-sim",
  "serde",

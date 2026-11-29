@@ -231,8 +231,13 @@ impl Session {
         )
     }
 
-    /// The circuit: components with their ports and connections, lines, and media.
+    /// The circuit: components with their ports and connections, lines, and media; with
+    /// `detail`, each component's parameters too.
     pub fn inspect(&self) -> Value {
+        self.inspect_with(false)
+    }
+
+    pub fn inspect_with(&self, detail: bool) -> Value {
         let doc = self.doc();
         let media = doc.media();
         let connected = |p: PortRef| doc.lines.iter().any(|l| l.a == p || l.b == p);
@@ -255,10 +260,16 @@ impl Session {
                             "connected": connected(r)})
                     })
                     .collect();
-                json!({"id": c.id.0, "label": c.label, "type": kind_type(&c.kind),
+                let mut v = json!({"id": c.id.0, "label": c.label, "type": kind_type(&c.kind),
                     "name": c.kind.display_name(), "x": c.pos.x, "y": c.pos.y,
-                    "rotation": c.rotation, "ports": ports,
-                    "kind": serde_json::to_value(&c.kind).unwrap_or(Value::Null)})
+                    "rotation": c.rotation, "ports": ports});
+                if detail && let Some(o) = v.as_object_mut() {
+                    o.insert(
+                        "kind".into(),
+                        serde_json::to_value(&c.kind).unwrap_or(Value::Null),
+                    );
+                }
+                v
             })
             .collect();
         let lines: Vec<Value> = doc

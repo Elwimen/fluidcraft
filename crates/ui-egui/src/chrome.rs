@@ -726,33 +726,45 @@ impl FluidApp {
                 }
                 v
             }
-            "settings" => vec![
-                with(
-                    item("theme_light", "Light theme", "theme"),
-                    "",
-                    true,
-                    Some(!self.dark),
-                ),
-                with(
-                    item("theme_dark", "Dark theme", "theme"),
-                    "",
-                    true,
-                    Some(self.dark),
-                ),
-                MenuRow::Sep,
-                with(
-                    item("ports", "Port numbers", "ports"),
-                    "",
-                    true,
-                    Some(self.show_port_numbers),
-                ),
-                with(
-                    item("diagram", "State diagram", "diagram"),
-                    "",
-                    true,
-                    Some(self.show_diagram),
-                ),
-            ],
+            "settings" => {
+                let mut rows = vec![
+                    with(
+                        item("theme_light", "Light theme", "theme"),
+                        "",
+                        true,
+                        Some(!self.dark),
+                    ),
+                    with(
+                        item("theme_dark", "Dark theme", "theme"),
+                        "",
+                        true,
+                        Some(self.dark),
+                    ),
+                    MenuRow::Sep,
+                    with(
+                        item("ports", "Port numbers", "ports"),
+                        "",
+                        true,
+                        Some(self.show_port_numbers),
+                    ),
+                    with(
+                        item("diagram", "State diagram", "diagram"),
+                        "",
+                        true,
+                        Some(self.show_diagram),
+                    ),
+                ];
+                if self.agent_control_available {
+                    rows.push(MenuRow::Sep);
+                    rows.push(with(
+                        item("agent_control", "Allow agent control", "settings"),
+                        "",
+                        true,
+                        Some(self.agent_control || self.agent_control_this_run),
+                    ));
+                }
+                rows
+            }
             "help" => {
                 let mut v = vec![MenuRow::Heading("How to".into())];
                 for tip in crate::panels::TIPS {
@@ -820,6 +832,16 @@ impl FluidApp {
             "diagram" => self.show_diagram = !self.show_diagram,
             "library_panel" => self.show_library = !self.show_library,
             "theme" => self.set_dark(!self.dark),
+            "agent_control" => {
+                self.agent_control = !self.agent_control;
+                self.agent_control_this_run = false;
+                self.status = if self.agent_control {
+                    "Agents may now control this window (through the FluidCraft MCP server)."
+                } else {
+                    "Agent control is off."
+                }
+                .into();
+            }
             "theme_light" => self.set_dark(false),
             "theme_dark" => self.set_dark(true),
             other => {
@@ -875,6 +897,11 @@ impl FluidApp {
                     None => {
                         ui.label("Editing");
                     }
+                }
+                if self.agent_control_listening {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Agent control on").color(t.accent))
+                        .on_hover_text("Agents can edit and simulate this circuit through the FluidCraft MCP server. Turn off in Settings.");
                 }
                 ui.separator();
                 ui.label(egui::RichText::new(&self.status).color(t.text_dim));

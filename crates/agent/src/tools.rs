@@ -69,8 +69,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "inspect",
-            "The circuit: components (id, label, type, position, ports with medium and connection) and lines.",
-            none.clone(),
+            "The circuit: components (id, label, type, position, ports with medium and connection) and lines. With detail: true, each component's parameters too (its kind, as set_kind takes it).",
+            obj(json!({"detail": {"type": "boolean"}}), &[]),
         ),
         tool(
             "add_component",
@@ -167,7 +167,9 @@ pub fn call(session: &mut Session, name: &str, args: &Value) -> Result<Value, St
         ),
         "circuit_json" => session.circuit_json(),
         "library" => Ok(session.library(s(args, "medium"))),
-        "inspect" => Ok(session.inspect()),
+        "inspect" => {
+            Ok(session.inspect_with(args.get("detail").and_then(Value::as_bool).unwrap_or(false)))
+        }
         "add_component" => {
             let rotation = args.get("rotation").and_then(Value::as_u64).unwrap_or(0);
             session.add_component(

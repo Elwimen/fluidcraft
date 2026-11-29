@@ -17,6 +17,7 @@ struct Prefs {
     show_diagram: Option<bool>,
     show_port_numbers: Option<bool>,
     sim_speed: Option<f64>,
+    agent_control: Option<bool>,
 }
 
 /// Longest preferences text accepted; anything larger is not ours.
@@ -31,6 +32,7 @@ impl FluidApp {
             show_diagram: Some(self.show_diagram),
             show_port_numbers: Some(self.show_port_numbers),
             sim_speed: Some(self.sim_speed),
+            agent_control: Some(self.agent_control),
         };
         serde_json::to_string(&p).unwrap_or_default()
     }
@@ -56,6 +58,9 @@ impl FluidApp {
         }
         if let Some(v) = p.show_port_numbers {
             self.show_port_numbers = v;
+        }
+        if let Some(v) = p.agent_control {
+            self.agent_control = v;
         }
         if let Some(v) = p.sim_speed
             && v.is_finite()
