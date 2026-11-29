@@ -13,12 +13,14 @@ use crate::{FluidApp, Selection, Theme, symbols};
 
 impl FluidApp {
     pub(crate) fn library(&mut self, ui: &mut Ui, theme: &Theme) {
-        let hydraulic = self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic;
-        ui.heading(if hydraulic {
-            "Library · hydraulic"
-        } else {
-            "Library · pneumatic"
+        use fluidcraft_model::Medium;
+        ui.horizontal(|ui| {
+            ui.heading("Library");
+            for m in [Medium::Pneumatic, Medium::Hydraulic] {
+                ui.selectable_value(&mut self.library_medium, m, m.label());
+            }
         });
+        let hydraulic = self.library_medium == Medium::Hydraulic;
         ui.label(
             egui::RichText::new("Click or drag onto the sheet. Shift keeps placing.")
                 .small()
@@ -28,7 +30,7 @@ impl FluidApp {
         let editing = self.sim.is_none();
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut category = "";
-            for entry in ComponentKind::library_for(self.editor.doc.medium) {
+            for entry in ComponentKind::library_for(self.library_medium) {
                 if entry.category != category {
                     category = entry.category;
                     ui.add_space(6.0);
@@ -310,6 +312,11 @@ impl FluidApp {
                         c.label.clone()
                     };
                     match s.sim.view(c.id) {
+                        PartView::Level { fill } => {
+                            ui.label(name);
+                            ui.label(format!("{:.0} % oil", fill * 100.0));
+                            ui.end_row();
+                        }
                         PartView::Cylinder { position, speed } => {
                             ui.label(name);
                             ui.label(format!("{:>5.1} %  {:+.2} m/s", position * 100.0, speed));
@@ -688,8 +695,15 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
             c |= number(ui, "Relief setting", max_bar, 1.0..=700.0, " bar");
             c
         }
-        ComponentKind::HydraulicPump { flow_l_min } => {
-            number(ui, "Delivery", flow_l_min, 0.1..=5000.0, " l/min")
+        ComponentKind::HydraulicPump {
+            flow_l_min,
+            variable,
+            displacement_pct,
+            compensator_bar,
+        } => pump_settings(ui, flow_l_min, *variable, displacement_pct, compensator_bar),
+        ComponentKind::CounterbalanceValve { set_bar, .. }
+        | ComponentKind::PilotRelief { set_bar } => {
+            number(ui, "Setting", set_bar, 1.0..=700.0, " bar")
         }
         ComponentKind::FlowControlValve { flow_l_min, .. } => {
             number(ui, "Flow", flow_l_min, 0.01..=5000.0, " l/min")
@@ -796,6 +810,8 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
         | ComponentKind::Junction
         | ComponentKind::QuickExhaustValve
         | ComponentKind::Tank
+        | ComponentKind::AirOilTank { .. }
+        | ComponentKind::PressureIntensifier { .. }
         | ComponentKind::Accumulator { .. }
         | ComponentKind::Conditioner { .. }
         | ComponentKind::Manifold { .. }
@@ -1063,11 +1079,73 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             );
             c
         }
-        ComponentKind::HydraulicPump { flow_l_min } => {
-            let c = number(ui, "Delivery", flow_l_min, 0.1..=5000.0, " l/min");
+        ComponentKind::HydraulicPump {
+            flow_l_min,
+            variable,
+            displacement_pct,
+            compensator_bar,
+        } => {
+            let c = pump_settings(ui, flow_l_min, *variable, displacement_pct, compensator_bar);
             hint(
                 ui,
-                "Fixed displacement, draws from the tank. Add a relief valve!",
+                if *compensator_bar > 0.0 {
+                    "Variable pump that swivels back to no flow as the pressure reaches the \
+                     compensator setting: holds pressure without a relief valve dumping oil."
+                } else if *variable {
+                    "Variable displacement, draws from the tank. Add a relief valve!"
+                } else {
+                    "Fixed displacement, draws from the tank. Add a relief valve!"
+                },
+            );
+            c
+        }
+        ComponentKind::CounterbalanceValve {
+            set_bar,
+            pilot_ratio,
+        } => {
+            let mut c = number(ui, "Setting", set_bar, 1.0..=700.0, " bar");
+            c |= number(ui, "Pilot ratio", pilot_ratio, 0.5..=20.0, " : 1");
+            hint(
+                ui,
+                "Between the cylinder (1) and the directional valve (2). Holds a load that \
+                 would run away; set it above the load pressure. Pilot X from the opposite \
+                 line opens it when the cylinder is driven. Free flow 2 → 1.",
+            );
+            c
+        }
+        ComponentKind::PilotRelief { set_bar } => {
+            let c = number(ui, "Setting", set_bar, 5.0..=700.0, " bar");
+            hint(
+                ui,
+                "Relieves P to the tank. Vent port X: leave it open (plugged) to relieve at \
+                 the setting; vent it to the tank to unload the pump; connect a small relief \
+                 valve for a lower remote setting.",
+            );
+            c
+        }
+        ComponentKind::AirOilTank { volume_l } => {
+            let c = number(ui, "Volume", volume_l, 0.01..=1000.0, " l");
+            hint(
+                ui,
+                "Air-over-oil: compressed air on port 1 pushes oil out of port 2 at the same \
+                 pressure. Gives an air-controlled drive the smooth, stiff feed of oil. \
+                 Starts half full.",
+            );
+            c
+        }
+        ComponentKind::PressureIntensifier {
+            ratio,
+            air_bore_mm,
+            stroke_mm,
+        } => {
+            let mut c = number(ui, "Ratio", ratio, 1.5..=50.0, " : 1");
+            c |= number(ui, "Air piston", air_bore_mm, 10.0..=500.0, " mm");
+            c |= number(ui, "Stroke", stroke_mm, 5.0..=1000.0, " mm");
+            hint(
+                ui,
+                "Air on port 1 drives a piston; its plunger delivers oil on port 2 at the \
+                 ratio times the air pressure, for as much oil as the stroke holds. \
+                 Spring return.",
             );
             c
         }
@@ -1409,4 +1487,22 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             false
         }
     }
+}
+
+/// Delivery, displacement (variable pumps) and compensator setting of a hydraulic pump.
+fn pump_settings(
+    ui: &mut Ui,
+    flow_l_min: &mut f64,
+    variable: bool,
+    displacement_pct: &mut f64,
+    compensator_bar: &mut f64,
+) -> bool {
+    let mut c = number(ui, "Full delivery", flow_l_min, 0.1..=5000.0, " l/min");
+    if variable {
+        c |= slider_pct(ui, displacement_pct, "Displacement %");
+    }
+    if *compensator_bar > 0.0 {
+        c |= number(ui, "Compensator", compensator_bar, 5.0..=700.0, " bar");
+    }
+    c
 }

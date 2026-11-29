@@ -282,9 +282,43 @@ pub enum ComponentKind {
         flow_l_min: f64,
         max_bar: f64,
     },
-    /// Fixed-displacement hydraulic pump drawing from the tank.
+    /// Hydraulic pump drawing from the tank. `flow_l_min` is the full delivery; a
+    /// variable pump delivers `displacement_pct` of it, and a pressure compensator
+    /// (`compensator_bar` > 0) swivels it back to zero flow as the outlet reaches that
+    /// pressure.
     HydraulicPump {
         flow_l_min: f64,
+        #[serde(default)]
+        variable: bool,
+        #[serde(default = "default_full_pct")]
+        displacement_pct: f64,
+        #[serde(default)]
+        compensator_bar: f64,
+    },
+    /// Counterbalance valve: holds the load pressure at port 1 up to `set_bar`; pressure
+    /// at pilot X helps open it (`pilot_ratio` : 1), so a pressurised opposite line lowers
+    /// the load under control. Flow 2 → 1 passes freely through the built-in check valve.
+    CounterbalanceValve {
+        set_bar: f64,
+        pilot_ratio: f64,
+    },
+    /// Pilot-operated relief valve P → tank. Vent port X: plugged (no line) it relieves
+    /// at `set_bar`; vented to the tank it unloads the pump; to a remote relief valve it
+    /// relieves at the lower of the two settings.
+    PilotRelief {
+        set_bar: f64,
+    },
+    /// Air-oil tank (converter): compressed air on port 1 pushes oil out of port 2 at
+    /// the same pressure. Holds `volume_l`, half full of oil at the start.
+    AirOilTank {
+        volume_l: f64,
+    },
+    /// Pressure intensifier (air-driven booster): air on port 1 drives a piston whose
+    /// plunger delivers oil on port 2 at `ratio` times the air pressure. Spring return.
+    PressureIntensifier {
+        ratio: f64,
+        air_bore_mm: f64,
+        stroke_mm: f64,
     },
     /// Hydraulic tank (reservoir at atmospheric pressure).
     Tank,
@@ -426,6 +460,10 @@ fn default_two_hand_window() -> f64 {
     0.5
 }
 
+fn default_full_pct() -> f64 {
+    100.0
+}
+
 fn default_prop_flow() -> f64 {
     400.0
 }
@@ -455,7 +493,7 @@ fn default_cushion_pct() -> f64 {
 }
 
 /// Library categories in palette order.
-pub const LIBRARY_CATEGORIES: [&str; 11] = [
+pub const LIBRARY_CATEGORIES: [&str; 12] = [
     "Supply",
     "Directional valves",
     "Pressure valves",
@@ -463,6 +501,7 @@ pub const LIBRARY_CATEGORIES: [&str; 11] = [
     "Valve groups",
     "Proportional",
     "Actuators",
+    "Air-over-oil",
     "Vacuum",
     "Measuring",
     "Lines",
@@ -518,6 +557,82 @@ impl ComponentKind {
             through_rod: false,
             rodless: false,
         }
+    }
+
+    pub fn pump(flow_l_min: f64, variable: bool, compensator_bar: f64) -> Self {
+        ComponentKind::HydraulicPump {
+            flow_l_min,
+            variable,
+            displacement_pct: 100.0,
+            compensator_bar,
+        }
+    }
+
+    /// Components with an air side and an oil side: they join pneumatic and hydraulic
+    /// networks in one circuit. In both libraries.
+    pub fn air_over_oil_library() -> Vec<LibraryEntry> {
+        vec![
+            LibraryEntry {
+                category: "Air-over-oil",
+                name: "Air-oil tank",
+                kind: ComponentKind::AirOilTank { volume_l: 0.5 },
+            },
+            LibraryEntry {
+                category: "Air-over-oil",
+                name: "Pressure intensifier",
+                kind: ComponentKind::PressureIntensifier {
+                    ratio: 10.0,
+                    air_bore_mm: 80.0,
+                    stroke_mm: 60.0,
+                },
+            },
+        ]
+    }
+
+    /// The medium this component belongs to on its own: supplies, tanks and parts made
+    /// for one medium. The medium of every network follows from these (see
+    /// [`crate::Media`]); parts that work with both (valves, cylinders …) return `None`.
+    pub fn native_medium(&self) -> Option<crate::Medium> {
+        use crate::Medium::{Hydraulic, Pneumatic};
+        match self {
+            ComponentKind::PowerUnit { .. }
+            | ComponentKind::HydraulicPump { .. }
+            | ComponentKind::Tank
+            | ComponentKind::Accumulator { .. } => Some(Hydraulic),
+            ComponentKind::AirSupply { .. }
+            | ComponentKind::VacuumGenerator { .. }
+            | ComponentKind::SuctionCup { .. }
+            | ComponentKind::VacuumSwitch { .. }
+            | ComponentKind::FluidicMuscle { .. }
+            | ComponentKind::Reservoir { .. }
+            | ComponentKind::Silencer
+            | ComponentKind::QuickExhaustValve
+            | ComponentKind::TimeDelayValve { .. }
+            | ComponentKind::TwoHandBlock { .. }
+            | ComponentKind::StepperModule { .. }
+            | ComponentKind::PneumaticCounter { .. } => Some(Pneumatic),
+            ComponentKind::Conditioner { element } => match element {
+                Conditioning::Filter | Conditioning::Cooler => None,
+                _ => Some(Pneumatic),
+            },
+            _ => None,
+        }
+    }
+
+    /// For components with an air side and an oil side: the medium of port `i`.
+    pub fn port_medium(&self, i: usize) -> Option<crate::Medium> {
+        use crate::Medium::{Hydraulic, Pneumatic};
+        match self {
+            ComponentKind::AirOilTank { .. } | ComponentKind::PressureIntensifier { .. } => {
+                Some(if i == 0 { Pneumatic } else { Hydraulic })
+            }
+            _ => None,
+        }
+    }
+
+    /// Joins an air network to an oil network.
+    pub fn is_converter(&self) -> bool {
+        self.port_medium(0).is_some()
     }
 
     /// The library for a circuit's medium.
@@ -577,7 +692,17 @@ impl ComponentKind {
             e(
                 "Supply",
                 "Hydraulic pump",
-                ComponentKind::HydraulicPump { flow_l_min: 10.0 },
+                ComponentKind::pump(10.0, false, 0.0),
+            ),
+            e(
+                "Supply",
+                "Variable pump",
+                ComponentKind::pump(10.0, true, 0.0),
+            ),
+            e(
+                "Supply",
+                "Pressure-compensated pump",
+                ComponentKind::pump(10.0, true, 50.0),
             ),
             e("Supply", "Tank", ComponentKind::Tank),
             e(
@@ -653,6 +778,19 @@ impl ComponentKind {
             ),
             e(
                 "Pressure valves",
+                "Pilot-operated relief valve",
+                ComponentKind::PilotRelief { set_bar: 60.0 },
+            ),
+            e(
+                "Pressure valves",
+                "Counterbalance valve",
+                ComponentKind::CounterbalanceValve {
+                    set_bar: 40.0,
+                    pilot_ratio: 3.0,
+                },
+            ),
+            e(
+                "Pressure valves",
                 "Pressure reducing valve",
                 ComponentKind::PressureRegulator {
                     set_bar: 30.0,
@@ -724,6 +862,7 @@ impl ComponentKind {
             e("Lines", "Junction", ComponentKind::Junction),
             e("Lines", "Manifold", ComponentKind::Manifold { outlets: 4 }),
         ];
+        v.extend(Self::air_over_oil_library());
         // Electrical control is the same for both media.
         v.extend(Self::library().into_iter().filter(|e| {
             e.category == "Electrical" && !matches!(e.kind, ComponentKind::PressureSwitch { .. })
@@ -1215,6 +1354,7 @@ impl ComponentKind {
             e("Electrical", "Valve solenoid", ComponentKind::SolenoidCoil),
             e("Electrical", "Indicator lamp", ComponentKind::Lamp),
         ];
+        v.extend(Self::air_over_oil_library());
         // Keep each category together, in palette order; entries keep their order within it.
         let rank = |c: &str| {
             LIBRARY_CATEGORIES
@@ -1245,7 +1385,23 @@ impl ComponentKind {
             }
             ComponentKind::MultiPositionCylinder { .. } => "Multi-position cylinder",
             ComponentKind::PowerUnit { .. } => "Hydraulic power unit",
-            ComponentKind::HydraulicPump { .. } => "Hydraulic pump",
+            ComponentKind::HydraulicPump {
+                variable,
+                compensator_bar,
+                ..
+            } => {
+                if *compensator_bar > 0.0 {
+                    "Pressure-compensated pump"
+                } else if *variable {
+                    "Variable pump"
+                } else {
+                    "Hydraulic pump"
+                }
+            }
+            ComponentKind::CounterbalanceValve { .. } => "Counterbalance valve",
+            ComponentKind::PilotRelief { .. } => "Pilot-operated relief valve",
+            ComponentKind::AirOilTank { .. } => "Air-oil tank",
+            ComponentKind::PressureIntensifier { .. } => "Pressure intensifier",
             ComponentKind::Tank => "Tank",
             ComponentKind::Accumulator { .. } => "Accumulator",
             ComponentKind::FlowControlValve { .. } => "Flow control valve",
@@ -1353,7 +1509,11 @@ impl ComponentKind {
             | ComponentKind::Tank => "",
             ComponentKind::PowerUnit { .. } | ComponentKind::HydraulicPump { .. } => "P",
             ComponentKind::Accumulator { .. } => "Z",
-            ComponentKind::FlowControlValve { .. } => "V",
+            ComponentKind::FlowControlValve { .. }
+            | ComponentKind::CounterbalanceValve { .. }
+            | ComponentKind::PilotRelief { .. } => "V",
+            ComponentKind::AirOilTank { .. } => "Z",
+            ComponentKind::PressureIntensifier { .. } => "A",
             ComponentKind::FlowMeter => "F",
             ComponentKind::SingleActingCylinder { .. }
             | ComponentKind::DoubleActingCylinder { .. } => "A",
@@ -1475,6 +1635,24 @@ impl ComponentKind {
                 port("T", 10.0, -30.0, Exhaust),
             ],
             ComponentKind::HydraulicPump { .. } => vec![port("P", 0.0, -20.0, Supply)],
+            // Drawn in the line down from the cylinder: load side 1 on top.
+            ComponentKind::CounterbalanceValve { .. } => vec![
+                port("1", 0.0, -30.0, Working),
+                port("2", 0.0, 30.0, Working),
+                port("X", -30.0, 0.0, Pilot),
+            ],
+            ComponentKind::PilotRelief { .. } => {
+                vec![port("P", 0.0, 30.0, Working), port("X", -30.0, 0.0, Pilot)]
+            }
+            ComponentKind::AirOilTank { .. } => vec![
+                port("1", 0.0, -30.0, Working),
+                port("2", 0.0, 30.0, Working),
+            ],
+            // Air into the left end cap, oil out of the right one.
+            ComponentKind::PressureIntensifier { .. } => vec![
+                port("1", -50.0, 0.0, Working),
+                port("2", 54.0, 0.0, Working),
+            ],
             ComponentKind::Tank => vec![port("T", 0.0, -20.0, Working)],
             ComponentKind::Accumulator { .. } => vec![port("1", 0.0, 30.0, Working)],
             ComponentKind::FlowControlValve { .. } => vec![
@@ -1657,8 +1835,36 @@ impl ComponentKind {
                 range("flow_l_min", *flow_l_min, 0.1, 5000.0)?;
                 range("max_bar", *max_bar, 1.0, 700.0)
             }
-            ComponentKind::HydraulicPump { flow_l_min } => {
-                range("flow_l_min", *flow_l_min, 0.1, 5000.0)
+            ComponentKind::HydraulicPump {
+                flow_l_min,
+                displacement_pct,
+                compensator_bar,
+                ..
+            } => {
+                range("flow_l_min", *flow_l_min, 0.1, 5000.0)?;
+                range("displacement_pct", *displacement_pct, 0.0, 100.0)?;
+                if *compensator_bar != 0.0 {
+                    range("compensator_bar", *compensator_bar, 5.0, 700.0)?;
+                }
+                Ok(())
+            }
+            ComponentKind::CounterbalanceValve {
+                set_bar,
+                pilot_ratio,
+            } => {
+                range("set_bar", *set_bar, 1.0, 700.0)?;
+                range("pilot_ratio", *pilot_ratio, 0.5, 20.0)
+            }
+            ComponentKind::PilotRelief { set_bar } => range("set_bar", *set_bar, 5.0, 700.0),
+            ComponentKind::AirOilTank { volume_l } => range("volume_l", *volume_l, 0.01, 1000.0),
+            ComponentKind::PressureIntensifier {
+                ratio,
+                air_bore_mm,
+                stroke_mm,
+            } => {
+                range("ratio", *ratio, 1.5, 50.0)?;
+                range("air_bore_mm", *air_bore_mm, 10.0, 500.0)?;
+                range("stroke_mm", *stroke_mm, 5.0, 1000.0)
             }
             ComponentKind::Accumulator {
                 volume_l,

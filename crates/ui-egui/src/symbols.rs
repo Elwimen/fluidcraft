@@ -10,6 +10,8 @@ use fluidcraft_model::{
 };
 use fluidcraft_sim::PartView;
 
+mod oil;
+
 /// Maps local symbol coordinates to the screen.
 pub struct Pen<'a> {
     pub painter: &'a Painter,
@@ -189,7 +191,11 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
         ComponentKind::OneWayFlowControl { .. } => b(-12.0, -30.0, 22.0, 30.0),
         ComponentKind::PilotedCheckValve { .. } => b(-30.0, -30.0, 12.0, 30.0),
         ComponentKind::PowerUnit { .. } => b(-34.0, -30.0, 22.0, 26.0),
-        ComponentKind::HydraulicPump { .. } => b(-12.0, -20.0, 12.0, 22.0),
+        ComponentKind::HydraulicPump { .. } => b(-14.0, -20.0, 24.0, 22.0),
+        ComponentKind::CounterbalanceValve { .. } => b(-30.0, -30.0, 50.0, 30.0),
+        ComponentKind::PilotRelief { .. } => b(-30.0, -24.0, 26.0, 30.0),
+        ComponentKind::AirOilTank { .. } => b(-14.0, -30.0, 14.0, 30.0),
+        ComponentKind::PressureIntensifier { .. } => b(-52.0, -18.0, 56.0, 14.0),
         ComponentKind::Tank => b(-13.0, -20.0, 13.0, 8.0),
         ComponentKind::Accumulator { .. } => b(-10.0, -16.0, 10.0, 30.0),
         ComponentKind::FlowControlValve { .. } => b(-12.0, -30.0, 24.0, 30.0),
@@ -835,22 +841,6 @@ fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bo
                 );
             }
         }
-        ComponentKind::HydraulicPump { flow_l_min } => {
-            pen.circle((0.0, 0.0), 10.0);
-            pen.triangle((0.0, -10.0), (-5.0, -3.0), (5.0, -3.0), true);
-            pen.line((0.0, -10.0), (0.0, -20.0));
-            pen.line((0.0, 10.0), (0.0, 16.0));
-            pen.polyline(&[(-6.0, 14.0), (-6.0, 20.0), (6.0, 20.0), (6.0, 14.0)]);
-            if pen.captions {
-                pen.text(
-                    (13.0, 0.0),
-                    &format!("{flow_l_min} l/min"),
-                    7.0,
-                    egui::Align2::LEFT_CENTER,
-                    pen.color,
-                );
-            }
-        }
         ComponentKind::Tank => {
             pen.polyline(&[(-12.0, -6.0), (-12.0, 6.0), (12.0, 6.0), (12.0, -6.0)]);
             pen.line((0.0, -20.0), (0.0, 2.0));
@@ -904,7 +894,7 @@ fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bo
                 );
             }
         }
-        _ => {}
+        _ => oil::draw(pen, kind, view),
     }
 }
 

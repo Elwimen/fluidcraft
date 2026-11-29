@@ -50,6 +50,33 @@ impl Builder {
         });
     }
 
+    /// Port `i` of a component, on the sheet.
+    fn at(&self, id: ComponentId, i: usize) -> Point {
+        self.doc
+            .component(id)
+            .and_then(|c| c.port_position(i))
+            .unwrap_or_default()
+    }
+
+    /// A line with explicit bends, to route it round other symbols.
+    fn wire_via(&mut self, a: ComponentId, pa: usize, b: ComponentId, pb: usize, via: &[Point]) {
+        if let Ok(Outcome::Line(id)) = self.doc.apply(Command::Connect {
+            a: PortRef {
+                component: a,
+                port: pa,
+            },
+            b: PortRef {
+                component: b,
+                port: pb,
+            },
+        }) {
+            let _ = self.doc.apply(Command::SetWaypoints {
+                id,
+                waypoints: via.to_vec(),
+            });
+        }
+    }
+
     fn wire(&mut self, a: ComponentId, pa: usize, b: ComponentId, pb: usize) {
         let _ = self.doc.apply(Command::Connect {
             a: PortRef {
@@ -435,6 +462,206 @@ fn overview() -> Document {
     b.doc
 }
 
+/// A hydraulic power unit (10 l/min) at `x`, `y`.
+fn power_unit(b: &mut Builder, max_bar: f64, x: f32, y: f32) -> ComponentId {
+    b.add(
+        ComponentKind::PowerUnit {
+            flow_l_min: 10.0,
+            max_bar,
+        },
+        x,
+        y,
+    )
+}
+
+/// Hydraulics: a load that would run away is lowered under control by a counterbalance
+/// valve in the rod-side line, opened by the pressure in the cap-side line.
+fn counterbalance() -> Document {
+    let mut b = Builder::new("Counterbalance valve holding a running load");
+    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    let mut kind = ComponentKind::cylinder(40.0, 22.0, 200.0, 50.0);
+    if let ComponentKind::DoubleActingCylinder { options, .. } = &mut kind {
+        // The load pulls the rod out (a press ram or a lowered arm).
+        options.force_n = -5_000.0;
+    }
+    let cyl = b.add(kind, 330.0, 40.0);
+    let cb = b.add(
+        ComponentKind::CounterbalanceValve {
+            set_bar: 80.0,
+            pilot_ratio: 3.0,
+        },
+        360.0,
+        150.0,
+    );
+    let valve = b.add(hydraulic_tandem(), 300.0, 240.0);
+    let unit = power_unit(&mut b, 100.0, 310.0, 370.0);
+    let gauge = b.add(ComponentKind::PressureGauge, 470.0, 110.0);
+    b.wire(unit, 0, valve, 0);
+    b.wire(valve, 2, unit, 1);
+    b.wire(valve, 3, cyl, 0);
+    b.wire(cyl, 1, cb, 0);
+    b.wire(cb, 1, valve, 1);
+    b.wire(cb, 2, cyl, 0);
+    b.wire(cyl, 1, gauge, 0);
+    b.label(gauge, "Load");
+    b.doc
+}
+
+/// Hydraulics: regenerative (differential) circuit. The rod side stays on the pressure
+/// line; switching the cap side to pressure sends the rod-side oil round to the cap side,
+/// so the cylinder extends at pump flow over the rod area.
+fn regenerative() -> Document {
+    let mut b = Builder::new("Regenerative circuit: fast extension");
+    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    let cyl = b.add(
+        ComponentKind::cylinder(40.0, 22.0, 400.0, 20.0),
+        330.0,
+        60.0,
+    );
+    let mut spec = ValveSpec::lever_detent(Ways::W32);
+    spec.flow_l_min = 40.0;
+    let valve = b.valve(spec, 290.0, 200.0);
+    let unit = power_unit(&mut b, 100.0, 310.0, 330.0);
+    b.wire(unit, 0, valve, 0);
+    b.wire(valve, 2, unit, 1);
+    b.wire(valve, 1, cyl, 0);
+    b.wire(unit, 0, cyl, 1);
+    b.doc
+}
+
+/// Hydraulics: a pressure-compensated pump holds pressure with the valve closed without
+/// dumping oil over a relief valve; a pilot-operated relief guards the line.
+fn compensated_pump() -> Document {
+    let mut b = Builder::new("Pressure-compensated pump and pilot-operated relief");
+    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    let cyl = b.add(
+        ComponentKind::cylinder(40.0, 22.0, 200.0, 20.0),
+        330.0,
+        60.0,
+    );
+    let mut v = ValveSpec::new(
+        Ways::W43,
+        vec![
+            fluidcraft_model::Actuator::Lever,
+            fluidcraft_model::Actuator::Spring,
+        ],
+        vec![
+            fluidcraft_model::Actuator::Lever,
+            fluidcraft_model::Actuator::Spring,
+        ],
+    );
+    v.centre = fluidcraft_model::Centre::Closed;
+    v.flow_l_min = 40.0;
+    let valve = b.valve(v, 300.0, 200.0);
+    let pump = b.add(ComponentKind::pump(10.0, true, 50.0), 300.0, 340.0);
+    let relief = b.add(ComponentKind::PilotRelief { set_bar: 70.0 }, 200.0, 300.0);
+    let tank = b.add(ComponentKind::Tank, 400.0, 340.0);
+    let gauge = b.add(ComponentKind::PressureGauge, 200.0, 220.0);
+    b.wire(pump, 0, valve, 0);
+    b.wire(valve, 2, tank, 0);
+    b.wire(valve, 3, cyl, 0);
+    b.wire(valve, 1, cyl, 1);
+    b.wire(pump, 0, relief, 0);
+    b.wire(pump, 0, gauge, 0);
+    b.doc
+}
+
+/// Air-over-oil: a pneumatic 5/2 valve drives two air-oil tanks; the oil side moves the
+/// cylinder at an even, throttled speed that a load barely changes.
+fn air_over_oil() -> Document {
+    let mut b = Builder::new("Air-over-oil feed: air control, smooth oil drive");
+    let p = Point::new;
+    let cyl = b.add(
+        ComponentKind::cylinder(32.0, 12.0, 100.0, 2.0),
+        330.0,
+        100.0,
+    );
+    let flow = b.add(
+        ComponentKind::OneWayFlowControl { opening_pct: 20.0 },
+        480.0,
+        170.0,
+    );
+    // The tanks stand above the cylinder: oil runs down out of them, air goes in on top.
+    let tank_a = b.add(ComponentKind::AirOilTank { volume_l: 0.5 }, 180.0, 40.0);
+    let tank_b = b.add(ComponentKind::AirOilTank { volume_l: 0.5 }, 580.0, 40.0);
+    let valve = b.valve(ValveSpec::lever_detent(Ways::W52), 320.0, 320.0);
+    let supply = b.add(ComponentKind::supply(6.0), 330.0, 410.0);
+    b.wire(supply, 0, valve, 0);
+    let (v4, v2) = (b.at(valve, 3), b.at(valve, 1));
+    b.wire_via(
+        valve,
+        3,
+        tank_a,
+        0,
+        &[
+            p(v4.x, 260.0),
+            p(120.0, 260.0),
+            p(120.0, -10.0),
+            p(180.0, -10.0),
+        ],
+    );
+    b.wire_via(
+        valve,
+        1,
+        tank_b,
+        0,
+        &[
+            p(v2.x, 270.0),
+            p(640.0, 270.0),
+            p(640.0, -10.0),
+            p(580.0, -10.0),
+        ],
+    );
+    let (a, _) = (b.at(cyl, 0), b.at(cyl, 1));
+    b.wire_via(tank_a, 1, cyl, 0, &[p(180.0, 150.0), p(a.x, 150.0)]);
+    let fc_in = b.at(flow, 0);
+    b.wire_via(tank_b, 1, flow, 0, &[p(580.0, 220.0), p(fc_in.x, 220.0)]);
+    b.wire(flow, 1, cyl, 1);
+    b.label(tank_a, "Z1");
+    b.label(tank_b, "Z2");
+    b.doc
+}
+
+/// Air-over-oil: a pressure intensifier turns 6 bar of air into about 60 bar of oil for a
+/// small clamping cylinder.
+fn intensifier_clamp() -> Document {
+    let mut b = Builder::new("Pressure intensifier clamping cylinder");
+    let mut clamp = ComponentKind::single_acting(10.0);
+    if let ComponentKind::SingleActingCylinder {
+        bore_mm,
+        rod_mm,
+        spring_n,
+        ..
+    } = &mut clamp
+    {
+        *bore_mm = 25.0;
+        *rod_mm = 12.0;
+        *spring_n = 100.0;
+    }
+    let cyl = b.add(clamp, 400.0, 60.0);
+    let booster = b.add(
+        ComponentKind::PressureIntensifier {
+            ratio: 10.0,
+            air_bore_mm: 80.0,
+            stroke_mm: 60.0,
+        },
+        320.0,
+        170.0,
+    );
+    let valve = b.valve(ValveSpec::push_button(Ways::W32), 210.0, 270.0);
+    let supply = b.add(ComponentKind::supply(6.0), 220.0, 360.0);
+    let air_gauge = b.add(ComponentKind::PressureGauge, 140.0, 200.0);
+    let oil_gauge = b.add(ComponentKind::PressureGauge, 470.0, 160.0);
+    b.wire(supply, 0, valve, 0);
+    b.wire(valve, 1, booster, 0);
+    b.wire(valve, 1, air_gauge, 0);
+    b.wire(booster, 1, cyl, 0);
+    b.wire(booster, 1, oil_gauge, 0);
+    b.label(air_gauge, "Air");
+    b.label(oil_gauge, "Oil");
+    b.doc
+}
+
 /// All examples, in menu order.
 pub fn all() -> Vec<(&'static str, Document)> {
     vec![
@@ -448,6 +675,11 @@ pub fn all() -> Vec<(&'static str, Document)> {
         ("Vacuum gripper", vacuum_gripper()),
         ("Hydraulic cylinder", hydraulic_cylinder()),
         ("Hydraulic motor", hydraulic_motor()),
+        ("Counterbalance valve", counterbalance()),
+        ("Regenerative circuit", regenerative()),
+        ("Pressure-compensated pump", compensated_pump()),
+        ("Air-over-oil feed", air_over_oil()),
+        ("Pressure intensifier", intensifier_clamp()),
         ("Component overview", overview()),
     ]
 }

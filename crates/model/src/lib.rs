@@ -15,6 +15,7 @@ pub mod component;
 pub mod document;
 pub mod electric;
 pub mod geom;
+pub mod media;
 pub mod valve;
 
 pub use command::{Clip, Command, Editor};
@@ -24,6 +25,7 @@ pub use component::{
 pub use document::{Component, ComponentId, Document, Line, LineId, Medium, PortRef};
 pub use electric::ContactOperation;
 pub use geom::Point;
+pub use media::Media;
 pub use valve::{Actuator, Centre, Exhaust, ValveSpec, Ways};
 
 /// Errors from editing or loading a circuit. Every edit is validated; none of these panic.

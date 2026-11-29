@@ -64,8 +64,10 @@ pub(crate) struct Node {
     pub p: f64,
     pub v: f64,
     pub fixed: bool,
-    /// Mass flow into the node accumulated during one step, kg/s.
+    /// Mass flow into the node accumulated during one step, kg/s (oil: m³/s).
     pub inflow: f64,
+    /// Holds oil (nearly incompressible) rather than air.
+    pub oil: bool,
 }
 
 impl Node {
@@ -75,6 +77,7 @@ impl Node {
             v: 1.0,
             fixed: true,
             inflow: 0.0,
+            oil: false,
         }
     }
 
@@ -84,6 +87,7 @@ impl Node {
             v,
             fixed: false,
             inflow: 0.0,
+            oil: false,
         }
     }
 }
@@ -127,13 +131,17 @@ impl Edge {
 pub struct Simulation {
     pub(crate) nodes: Vec<Node>,
     pub(crate) edges: Vec<Edge>,
-    /// The circuit carries oil (hydraulics) instead of air.
+    /// Some network carries oil (hydraulics).
     oil: bool,
+    /// Medium of every fluid port.
+    media: fluidcraft_model::Media,
     parts: Vec<(ComponentId, Part)>,
     port_node: HashMap<PortRef, usize>,
     time: f64,
-    /// Mass flow currently escaping to atmosphere through open ports, kg/s.
+    /// Air escaping to atmosphere through open ports, kg/s.
     leak: f64,
+    /// Oil escaping to the tank through open ports, m³/s.
+    leak_oil: f64,
     /// Per mark id: is some cylinder rod at that mark this step.
     marks_active: Vec<bool>,
     /// Per solenoid label: energized this step.
@@ -186,6 +194,7 @@ impl TraceKind {
         let on = |b: bool| if b { 1.0 } else { 0.0 };
         Some(match view {
             PartView::Cylinder { position, .. } => (TraceKind::Cylinder, position),
+            PartView::Level { fill } => (TraceKind::Cylinder, fill),
             PartView::Valve {
                 spool,
                 three_position,
@@ -294,6 +303,10 @@ pub enum PartView {
         count: u32,
         preset: u32,
     },
+    /// Fill level of an air-oil tank, 0 ..= 1.
+    Level {
+        fill: f64,
+    },
     /// Air motor speed and shaft angle (rad).
     Motor {
         rpm: f64,
@@ -316,11 +329,13 @@ impl Simulation {
         let mut sim = Self {
             nodes: vec![Node::fixed(P_ATM)],
             edges: Vec::new(),
-            oil: doc.medium == fluidcraft_model::Medium::Hydraulic,
+            oil: false,
+            media: doc.media(),
             parts: Vec::new(),
             port_node: HashMap::new(),
             time: 0.0,
             leak: 0.0,
+            leak_oil: 0.0,
             marks_active: Vec::new(),
             coils: Vec::new(),
             electric: Electric::default(),
@@ -329,11 +344,14 @@ impl Simulation {
             next_sample: 0.0,
         };
         let elec_nets = sim.build_nets(doc);
-        let mut labels = Labels {
-            oil: sim.oil,
-            ..Labels::default()
-        };
+        sim.oil = sim.nodes.iter().any(|n| n.oil);
+        let mut labels = Labels::default();
         for c in &doc.components {
+            // Converters set the medium of their own nodes, side by side.
+            let converter = c.kind.is_converter();
+            labels.oil = !converter && sim.media.is_oil(c.id);
+            sim.oil |= sim.media.is_oil(c.id);
+            let first_new = sim.nodes.len();
             let ports: Vec<usize> = (0..c.port_count())
                 .map(|i| {
                     sim.node_of(PortRef {
@@ -343,6 +361,11 @@ impl Simulation {
                 })
                 .collect();
             let part = Part::build(&c.kind, &ports, &mut sim.nodes, &mut sim.edges, &mut labels);
+            if !converter {
+                for n in sim.nodes.iter_mut().skip(first_new) {
+                    n.oil = labels.oil;
+                }
+            }
             sim.parts.push((c.id, part));
         }
         let electrical: Vec<_> = doc
@@ -454,15 +477,18 @@ impl Simulation {
                 self.port_node.insert(*p, ATM);
                 continue;
             }
+            let oil = self.media.of_port(*p) == Some(fluidcraft_model::Medium::Hydraulic);
             let node = *root_node.entry(root).or_insert_with(|| {
                 // Each line is counted at both ends.
                 let tubes = (lines / 2).max(1) as f64;
-                let v = if self.oil {
+                let v = if oil {
                     OIL_NET_BASE_VOLUME + OIL_TUBE_VOLUME * tubes
                 } else {
                     NET_BASE_VOLUME + TUBE_VOLUME * tubes
                 };
-                self.nodes.push(Node::volume(v));
+                let mut n = Node::volume(v);
+                n.oil = oil;
+                self.nodes.push(n);
                 self.nodes.len() - 1
             });
             self.port_node.insert(*p, node);
@@ -478,20 +504,30 @@ impl Simulation {
         self.time
     }
 
-    /// Mass flow escaping through open ports that are not exhausts, in standard litres per
-    /// minute: a sign of a forgotten line.
-    /// Air: standard litres per minute. Oil: litres per minute.
+    /// Flow escaping through open ports that are not exhausts: a sign of a forgotten line.
+    /// Air in standard litres per minute plus oil in litres per minute.
     pub fn leak_l_per_min(&self) -> f64 {
-        if self.oil {
-            self.leak * 60_000.0
-        } else {
-            self.leak / flow::RHO_ANR * 1000.0 * 60.0
-        }
+        self.leak / flow::RHO_ANR * 1000.0 * 60.0 + self.leak_oil * 60_000.0
     }
 
-    /// The circuit carries oil.
+    /// Some network of the circuit carries oil.
     pub fn is_hydraulic(&self) -> bool {
         self.oil
+    }
+
+    /// The component works in oil (for converters: their oil side).
+    pub fn is_oil(&self, id: ComponentId) -> bool {
+        self.media.is_oil(id)
+    }
+
+    /// The port carries oil.
+    pub fn port_is_oil(&self, p: PortRef) -> bool {
+        self.media.of_port(p) == Some(fluidcraft_model::Medium::Hydraulic)
+    }
+
+    /// The medium of every fluid port, as worked out when the simulation was built.
+    pub fn media(&self) -> &fluidcraft_model::Media {
+        &self.media
     }
 
     /// Gauge pressure (bar) at a port.
@@ -611,21 +647,30 @@ impl Simulation {
         for n in &mut self.nodes {
             n.inflow = 0.0;
         }
-        let mut leak = 0.0;
+        let (mut leak, mut leak_oil) = (0.0, 0.0);
         for e in &mut self.edges {
             let (Some(na), Some(nb)) = (self.nodes.get(e.a), self.nodes.get(e.b)) else {
                 continue;
             };
-            let q = flow::edge_flow(e, na, nb, dt, self.oil);
+            // Air and oil only meet at the atmosphere / tank node.
+            let oil = na.oil || nb.oil;
+            let q = flow::edge_flow(e, na, nb, dt, oil);
             e.q = q;
             if q == 0.0 {
                 continue;
             }
             if !e.vents {
-                if e.b == ATM && q > 0.0 {
-                    leak += q;
+                let out = if e.b == ATM && q > 0.0 {
+                    q
                 } else if e.a == ATM && q < 0.0 {
-                    leak -= q;
+                    -q
+                } else {
+                    0.0
+                };
+                if oil {
+                    leak_oil += out;
+                } else {
+                    leak += out;
                 }
             }
             if let Some(n) = self.nodes.get_mut(e.a) {
@@ -636,9 +681,10 @@ impl Simulation {
             }
         }
         self.leak = leak;
+        self.leak_oil = leak_oil;
         for n in &mut self.nodes {
             if !n.fixed {
-                n.p = if self.oil {
+                n.p = if n.oil {
                     (n.p + dt * BETA_OIL * n.inflow / n.v).clamp(MIN_PRESSURE, OIL_MAX_PRESSURE)
                 } else {
                     (n.p + dt * R_AIR * T_AIR * n.inflow / n.v).max(MIN_PRESSURE)
@@ -647,7 +693,7 @@ impl Simulation {
         }
         for (_, part) in &mut self.parts {
             part.update_mechanics(dt, &mut self.nodes, &mut self.edges);
-            self.leak += part.spilled();
+            self.leak_oil += part.spilled();
         }
         self.time += dt;
         if self.time >= self.next_sample {
@@ -674,3 +720,5 @@ pub(crate) fn find(parent: &mut [usize], mut i: usize) -> usize {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_hydraulic;

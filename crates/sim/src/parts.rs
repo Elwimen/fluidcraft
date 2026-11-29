@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use fluidcraft_model::{Actuator, ComponentKind, Exhaust, PortRole, ValveSpec};
 
 use crate::pneumatic::{
-    Accumulator, C_CUP_OPEN, C_EJECTOR_SUPPLY, C_LOGIC_OUT, C_MOTOR_LEAK, C_QUICK_IN, Counter, Cup,
-    Ejector, FlowControl, Motor, Muscle, Output, PilotedCheck, Proportional, Pump, QuickExhaust,
-    Regulator, Relief, Signal, Stepper, Tuning, TwoHand,
+    Accumulator, AirOilTank, C_CUP_OPEN, C_EJECTOR_SUPPLY, C_LOGIC_OUT, C_MOTOR_LEAK, C_QUICK_IN,
+    Counter, Cup, Ejector, FlowControl, Motor, Muscle, Output, PilotedCheck, Proportional, Pump,
+    QuickExhaust, Regulator, Relief, Signal, Stepper, Tuning, TwoHand,
 };
 use crate::{ATM, Edge, Node, P_ATM, PartView};
 use fluidcraft_model::valve::DEFAULT_FLOW_L_MIN;
@@ -122,6 +122,10 @@ pub(crate) enum Part {
     TwoHand(TwoHand),
     /// Hydraulic power unit: pump and its relief valve.
     PowerUnit(Pump, Relief),
+    /// Pilot-operated relief: main stage, and the pilot stage on the vent line when the
+    /// vent port X is connected.
+    PilotRelief(Box<(Relief, Option<Relief>)>),
+    AirOilTank(AirOilTank),
     Stepper(Stepper),
     Counter(Counter),
     Proportional(Proportional),
@@ -580,12 +584,12 @@ impl Part {
                 let edge = push(edges, Edge::new(p1, p2, 0.0));
                 if *opening {
                     // Sequence function: like a relief valve that discharges into port 2.
-                    Part::Relief(Relief {
-                        tuning: Tuning::for_medium(labels.oil),
-                        inlet: p1,
+                    Part::Relief(Relief::new(
+                        p1,
                         edge,
-                        set: set_bar * 1.0e5,
-                    })
+                        set_bar * 1.0e5,
+                        Tuning::for_medium(labels.oil),
+                    ))
                 } else {
                     Part::Regulator(Regulator {
                         tuning: Tuning::for_medium(labels.oil),
@@ -732,12 +736,12 @@ impl Part {
                 let inlet = port(ports, 0);
                 let mut e = Edge::new(inlet, ATM, 0.0);
                 e.vents = true;
-                Part::Relief(Relief {
-                    tuning: Tuning::for_medium(labels.oil),
+                Part::Relief(Relief::new(
                     inlet,
-                    edge: push(edges, e),
-                    set: set_bar * 1.0e5,
-                })
+                    push(edges, e),
+                    set_bar * 1.0e5,
+                    Tuning::for_medium(labels.oil),
+                ))
             }
             ComponentKind::TimeDelayValve {
                 normally_open,
@@ -884,24 +888,65 @@ impl Part {
                 relief.vents = true;
                 let relief = push(edges, relief);
                 Part::PowerUnit(
-                    Pump {
-                        out: p,
-                        q: flow_l_min / 60_000.0,
-                        spilled: 0.0,
-                    },
-                    Relief {
-                        tuning: Tuning::for_medium(true),
-                        inlet: p,
-                        edge: relief,
-                        set: max_bar * 1.0e5,
-                    },
+                    Pump::fixed(p, flow_l_min / 60_000.0),
+                    Relief::new(p, relief, max_bar * 1.0e5, Tuning::for_medium(true)),
                 )
             }
-            ComponentKind::HydraulicPump { flow_l_min } => Part::Pump(Pump {
-                out: port(ports, 0),
-                q: flow_l_min / 60_000.0,
-                spilled: 0.0,
-            }),
+            ComponentKind::HydraulicPump {
+                flow_l_min,
+                variable,
+                displacement_pct,
+                compensator_bar,
+            } => {
+                let mut pump = Pump::fixed(port(ports, 0), flow_l_min / 60_000.0);
+                if *variable {
+                    pump.fraction = displacement_pct / 100.0;
+                }
+                pump.compensator = compensator_bar.max(0.0) * 1.0e5;
+                Part::Pump(pump)
+            }
+            ComponentKind::CounterbalanceValve {
+                set_bar,
+                pilot_ratio,
+            } => {
+                let (p1, p2, x) = (port(ports, 0), port(ports, 1), port(ports, 2));
+                let edge = push(edges, Edge::new(p1, p2, 0.0));
+                // Free flow 2 → 1 lifts the load.
+                let mut check = Edge::new(p2, p1, C_CHECK);
+                check.check = Some(CHECK_CRACK);
+                push(edges, check);
+                let mut r = Relief::new(p1, edge, set_bar * 1.0e5, Tuning::for_medium(true));
+                // An open pilot port has nothing pushing on it.
+                if x != ATM {
+                    r.pilot = Some((x, *pilot_ratio));
+                }
+                Part::Relief(r)
+            }
+            ComponentKind::PilotRelief { set_bar } => pilot_relief(ports, *set_bar, edges),
+            ComponentKind::AirOilTank { volume_l } => {
+                let (air_port, oil_port) = (port(ports, 0), port(ports, 1));
+                let volume = (volume_l / 1000.0).max(1e-6);
+                nodes.push(Node::volume(volume / 2.0));
+                let air = nodes.len() - 1;
+                let mut oil_node = Node::fixed(P_ATM);
+                oil_node.oil = true;
+                nodes.push(oil_node);
+                let oil = nodes.len() - 1;
+                push(edges, Edge::new(air_port, air, C_RESERVOIR));
+                push(edges, Edge::new(oil, oil_port, C_TANK));
+                Part::AirOilTank(AirOilTank {
+                    air,
+                    oil_node: oil,
+                    oil_port,
+                    volume,
+                    oil: volume / 2.0,
+                })
+            }
+            ComponentKind::PressureIntensifier {
+                ratio,
+                air_bore_mm,
+                stroke_mm,
+            } => intensifier(ports, *ratio, *air_bore_mm, *stroke_mm, nodes, edges),
             ComponentKind::Tank => {
                 let mut e = Edge::new(port(ports, 0), ATM, C_TANK);
                 e.vents = true;
@@ -1104,8 +1149,33 @@ impl Part {
                 relief.set = max_bar * 1.0e5;
                 true
             }
-            (Part::Pump(pump), ComponentKind::HydraulicPump { flow_l_min }) => {
+            (
+                Part::Pump(pump),
+                ComponentKind::HydraulicPump {
+                    flow_l_min,
+                    variable,
+                    displacement_pct,
+                    compensator_bar,
+                },
+            ) => {
                 pump.q = flow_l_min / 60_000.0;
+                pump.fraction = if *variable {
+                    displacement_pct / 100.0
+                } else {
+                    1.0
+                };
+                pump.compensator = compensator_bar.max(0.0) * 1.0e5;
+                true
+            }
+            (Part::Relief(r), ComponentKind::CounterbalanceValve { set_bar, .. }) => {
+                r.set = set_bar * 1.0e5;
+                true
+            }
+            (Part::PilotRelief(pair), ComponentKind::PilotRelief { set_bar }) => {
+                match &mut pair.1 {
+                    Some(pilot) => pilot.set = set_bar * 1.0e5,
+                    None => pair.0.set = set_bar * 1.0e5,
+                }
                 true
             }
             (Part::FlowControl(f), ComponentKind::FlowControlValve { flow_l_min, .. }) => {
@@ -1233,8 +1303,10 @@ impl Part {
                 }
             }
             Part::Pump(p) | Part::PowerUnit(p, _) => PartView::Flow {
-                l_min: p.q * 60_000.0,
+                l_min: p.delivered * 60_000.0,
             },
+            Part::AirOilTank(t) => PartView::Level { fill: t.level() },
+            Part::PilotRelief(_) => PartView::None,
             Part::Accumulator(a) => PartView::Gauge { bar: gauge(a.gas) },
             Part::FlowControl(_) => PartView::None,
             Part::Motor(m) => PartView::Motor {
@@ -1316,6 +1388,13 @@ impl Part {
             Part::Counter(c) => c.update(nodes, edges),
             Part::Proportional(p) => p.update(dt, edges),
             Part::PowerUnit(_, relief) => relief.update(nodes, edges),
+            Part::PilotRelief(pair) => {
+                pair.0.update(nodes, edges);
+                if let Some(pilot) = &pair.1 {
+                    pilot.update(nodes, edges);
+                }
+            }
+            Part::AirOilTank(_) => {}
             Part::FlowControl(f) => f.update(nodes, edges),
             Part::Pump(_) | Part::Accumulator(_) => {}
             Part::ShutOff { edge, open, .. } => {
@@ -1347,6 +1426,7 @@ impl Part {
             Part::Ejector(e) => e.update(nodes, edges),
             Part::Pump(p) | Part::PowerUnit(p, _) => p.update(dt, nodes),
             Part::Accumulator(a) => a.update(dt, nodes),
+            Part::AirOilTank(t) => t.update(dt, nodes),
             _ => {}
         }
     }
@@ -1694,8 +1774,8 @@ impl Cylinder {
     }
 
     /// New pressure of a chamber whose volume goes from `old` to `new`.
-    fn compress(&self, p: f64, old: f64, new: f64) -> f64 {
-        if self.oil {
+    fn compress(oil: bool, p: f64, old: f64, new: f64) -> f64 {
+        if oil {
             (p + crate::BETA_OIL * (old - new) / new).max(1_000.0)
         } else {
             p * old / new
@@ -1763,7 +1843,8 @@ impl Cylinder {
         let va_new = self.dead_a + self.area_a * x;
         if let Some(a) = self.chamber_a {
             let p = Self::pressure(nodes, a);
-            let p = self.compress(p, va_old, va_new);
+            let oil = nodes.get(a).is_some_and(|n| n.oil);
+            let p = Self::compress(oil, p, va_old, va_new);
             if let Some(n) = nodes.get_mut(a) {
                 n.p = p;
                 n.v = va_new;
@@ -1772,7 +1853,8 @@ impl Cylinder {
         if let Some(b) = self.chamber_b {
             let vb_old = self.dead_b + self.area_b * (self.stroke - self.x);
             let vb_new = self.dead_b + self.area_b * (self.stroke - x);
-            let p = self.compress(Self::pressure(nodes, b), vb_old, vb_new);
+            let oil = nodes.get(b).is_some_and(|n| n.oil);
+            let p = Self::compress(oil, Self::pressure(nodes, b), vb_old, vb_new);
             if let Some(n) = nodes.get_mut(b) {
                 n.p = p;
                 n.v = vb_new;
@@ -1781,6 +1863,80 @@ impl Cylinder {
         self.x = x;
         self.v = v;
     }
+}
+
+/// Pilot-operated relief valve. With the vent port X plugged it is a relief valve at
+/// `set_bar`. With X connected, a pilot orifice feeds the vent line from P, a pilot stage
+/// limits it to `set_bar`, and the main stage opens once P is [`MAIN_SPRING`] above the
+/// vent line: vented to the tank it unloads, held by a remote valve it follows that.
+fn pilot_relief(ports: &[usize], set_bar: f64, edges: &mut Vec<Edge>) -> Part {
+    let (p, x) = (port(ports, 0), port(ports, 1));
+    let mut main = Edge::new(p, ATM, 0.0);
+    main.vents = true;
+    let main = push(edges, main);
+    let oil = Tuning::for_medium(true);
+    if x == ATM {
+        return Part::PilotRelief(Box::new((Relief::new(p, main, set_bar * 1.0e5, oil), None)));
+    }
+    push(edges, Edge::new(p, x, C_PILOT_ORIFICE));
+    let mut cone = Edge::new(x, ATM, 0.0);
+    cone.vents = true;
+    let cone = push(edges, cone);
+    let mut stage = Relief::new(p, main, MAIN_SPRING, oil);
+    stage.reference = Some(x);
+    let pilot = Relief::new(
+        x,
+        cone,
+        set_bar * 1.0e5,
+        Tuning {
+            c: C_PILOT_CONE,
+            band: oil.band,
+        },
+    );
+    Part::PilotRelief(Box::new((stage, Some(pilot))))
+}
+
+/// Main-stage spring of a pilot-operated relief valve, Pa.
+const MAIN_SPRING: f64 = 3.0e5;
+/// Pilot orifice (about 0.5 l/min of oil at 50 bar) and pilot cone of a pilot-operated
+/// relief valve.
+const C_PILOT_ORIFICE: f64 = 3.7e-11;
+const C_PILOT_CONE: f64 = 4.0e-10;
+
+/// Pressure intensifier: a spring-return air piston (port 1, area A) driving an oil
+/// plunger (port 2, area A / ratio). Modelled as a cylinder whose rod-side chamber is the
+/// oil plunger; the back of the air piston vents.
+fn intensifier(
+    ports: &[usize],
+    ratio: f64,
+    air_bore_mm: f64,
+    stroke_mm: f64,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) -> Part {
+    let bore = air_bore_mm / 1000.0;
+    let mut spec = CylinderSpec::new(bore, bore * 0.5, stroke_mm / 1000.0, 1.0);
+    let area_air = std::f64::consts::PI * bore * bore / 4.0;
+    // Return spring: about 0.3 bar of air pressure.
+    spec.spring = 0.3e5 * area_air + 20.0;
+    let mut c = Cylinder::build(
+        spec,
+        Some(port(ports, 0)),
+        Some(port(ports, 1)),
+        nodes,
+        edges,
+    );
+    let plunger = area_air / ratio.max(1.0);
+    c.area_a = area_air;
+    c.area_b = plunger;
+    c.rod_a = 0.0;
+    c.rod_b = area_air - plunger;
+    c.dead_b = plunger * 0.003 + 0.3e-6;
+    if let Some(n) = c.chamber_b.and_then(|b| nodes.get_mut(b)) {
+        n.oil = true;
+        n.v = c.dead_b + plunger * c.stroke;
+    }
+    Part::Cylinder(c)
 }
 
 fn cushion_c(pct: f64) -> f64 {

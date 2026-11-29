@@ -93,6 +93,11 @@ impl FluidApp {
                 max = Point::new(max.x.max(p.x), max.y.max(p.y));
             }
         }
+        // Bent lines can run outside the symbols.
+        for p in self.editor.doc.lines.iter().flat_map(|l| &l.waypoints) {
+            min = Point::new(min.x.min(p.x), min.y.min(p.y));
+            max = Point::new(max.x.max(p.x), max.y.max(p.y));
+        }
         if min.x.is_finite() && max.x.is_finite() {
             self.view.fit(min, max, rect.size());
         } else {
@@ -617,7 +622,7 @@ impl FluidApp {
                 Some(false) => (theme.wire_idle, 1.2),
                 None => {
                     let bar = s.sim.port_bar(a);
-                    let full = if s.sim.is_hydraulic() { 100.0 } else { 6.0 };
+                    let full = if s.sim.port_is_oil(a) { 100.0 } else { 6.0 };
                     (
                         theme.pressure(bar, full),
                         if bar.abs() > 0.05 { 2.4 } else { 1.4 },
@@ -701,6 +706,15 @@ impl FluidApp {
 
     fn draw_components(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme, hit: Hit) {
         let doc = &self.editor.doc;
+        // Air or oil per component: the running simulation's view, or worked out afresh.
+        let worked_out;
+        let media = match &self.sim {
+            Some(s) => s.sim.media(),
+            None => {
+                worked_out = doc.media();
+                &worked_out
+            }
+        };
         let mut connected: std::collections::HashSet<PortRef> = std::collections::HashSet::new();
         for l in &doc.lines {
             connected.insert(l.a);
@@ -736,7 +750,7 @@ impl FluidApp {
                 zoom: xf.zoom,
                 color,
                 captions: true,
-                hydraulic: self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic,
+                hydraulic: media.is_oil(c.id),
                 energized: theme.energized,
                 lamp_on: theme.lamp_on,
             };
@@ -855,7 +869,7 @@ impl FluidApp {
                 zoom: xf.zoom,
                 color: theme.ghost,
                 captions: false,
-                hydraulic: self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic,
+                hydraulic: self.library_medium == fluidcraft_model::Medium::Hydraulic,
                 energized: theme.energized,
                 lamp_on: theme.lamp_on,
             };

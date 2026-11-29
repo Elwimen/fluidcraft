@@ -85,17 +85,38 @@ impl Regulator {
     }
 }
 
-/// Pressure relief valve: opens port 1 to atmosphere above the set pressure.
+/// Pressure relief valve: opens port 1 to atmosphere above the set pressure. The same
+/// control serves sequence, counterbalance and pilot-operated relief valves: the opening
+/// signal is `inlet + ratio · pilot - reference` (gauge).
 pub(crate) struct Relief {
     pub inlet: usize,
     pub edge: usize,
     pub set: f64,
     pub tuning: Tuning,
+    /// External pilot helping to open (counterbalance valve), with its area ratio.
+    pub pilot: Option<(usize, f64)>,
+    /// Pressure on the spring side (main stage of a pilot-operated relief valve).
+    pub reference: Option<usize>,
 }
 
 impl Relief {
+    pub fn new(inlet: usize, edge: usize, set: f64, tuning: Tuning) -> Self {
+        Self {
+            inlet,
+            edge,
+            set,
+            tuning,
+            pilot: None,
+            reference: None,
+        }
+    }
+
     pub fn update(&self, nodes: &[Node], edges: &mut [Edge]) {
-        let over = gauge(nodes, self.inlet) - self.set;
+        let pilot = self
+            .pilot
+            .map_or(0.0, |(n, ratio)| ratio * gauge(nodes, n).max(0.0));
+        let reference = self.reference.map_or(0.0, |n| gauge(nodes, n));
+        let over = gauge(nodes, self.inlet) + pilot - reference - self.set;
         let t = self.tuning;
         set_c(edges, self.edge, t.c * (over / t.band).clamp(0.0, 1.0));
     }
@@ -510,23 +531,98 @@ impl Proportional {
     }
 }
 
-/// Hydraulic pump: a fixed flow pushed into its outlet node.
+/// Hydraulic pump: a flow pushed into its outlet node. Full delivery `q` times the
+/// displacement setting; a pressure compensator cuts the delivery back to zero over the
+/// last [`COMPENSATOR_BAND`] below its setting.
 pub(crate) struct Pump {
     pub out: usize,
-    /// m³/s.
+    /// Full delivery, m³/s.
     pub q: f64,
+    /// Displacement setting, 0 ..= 1.
+    pub fraction: f64,
+    /// Compensator setting (gauge Pa); 0 for none.
+    pub compensator: f64,
+    /// Delivery in the last step, m³/s.
+    pub delivered: f64,
     /// Oil the pump could not put anywhere (outlet open to the tank), m³/s.
     pub spilled: f64,
 }
 
+/// Pressure span over which a compensator swivels the pump from full flow to none, Pa.
+pub(crate) const COMPENSATOR_BAND: f64 = 5.0e5;
+
 impl Pump {
+    pub fn fixed(out: usize, q: f64) -> Self {
+        Self {
+            out,
+            q,
+            fraction: 1.0,
+            compensator: 0.0,
+            delivered: q,
+            spilled: 0.0,
+        }
+    }
+
     pub fn update(&mut self, dt: f64, nodes: &mut [Node]) {
         self.spilled = 0.0;
+        let mut q = self.q * self.fraction.clamp(0.0, 1.0);
+        if self.compensator > 0.0 {
+            let p = gauge(nodes, self.out);
+            q *= ((self.compensator - p) / COMPENSATOR_BAND).clamp(0.0, 1.0);
+        }
+        self.delivered = q;
         match nodes.get_mut(self.out) {
             Some(n) if !n.fixed => {
-                n.p = (n.p + crate::BETA_OIL * self.q * dt / n.v).min(crate::OIL_MAX_PRESSURE);
+                n.p = (n.p + crate::BETA_OIL * q * dt / n.v).min(crate::OIL_MAX_PRESSURE);
             }
-            _ => self.spilled = self.q,
+            _ => self.spilled = q,
+        }
+    }
+}
+
+/// Air-oil tank: the air chamber (an air node whose volume is what the oil leaves) and the
+/// oil outlet (a fixed oil node held at the air pressure while there is oil).
+pub(crate) struct AirOilTank {
+    pub air: usize,
+    pub oil_node: usize,
+    pub oil_port: usize,
+    pub volume: f64,
+    /// Oil in the tank, m³.
+    pub oil: f64,
+}
+
+impl AirOilTank {
+    pub fn update(&mut self, dt: f64, nodes: &mut [Node]) {
+        let inflow = nodes.get(self.oil_node).map_or(0.0, |n| n.inflow);
+        let max = 0.95 * self.volume;
+        let oil = (self.oil + inflow * dt).clamp(0.0, max);
+        let (old_air, new_air) = (self.volume - self.oil, self.volume - oil);
+        self.oil = oil;
+        let mut p_air = P_ATM;
+        if let Some(n) = nodes.get_mut(self.air) {
+            // Isothermal: the air chamber grows as oil leaves.
+            n.p = (n.p * old_air / new_air.max(1e-9)).max(1_000.0);
+            n.v = new_air.max(1e-9);
+            p_air = n.p;
+        }
+        let port_p = nodes.get(self.oil_port).map_or(P_ATM, |n| n.p);
+        let p = if self.oil > 1e-3 * self.volume {
+            p_air
+        } else {
+            // Empty: nothing more can be pushed out.
+            port_p.min(p_air)
+        };
+        if let Some(n) = nodes.get_mut(self.oil_node) {
+            n.p = p;
+        }
+    }
+
+    /// Fill level, 0 ..= 1.
+    pub fn level(&self) -> f64 {
+        if self.volume > 0.0 {
+            self.oil / self.volume
+        } else {
+            0.0
         }
     }
 }

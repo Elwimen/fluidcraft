@@ -5,18 +5,18 @@ use fluidcraft_model::{
 
 use crate::{PartView, Simulation, TraceKind};
 
-struct Bench {
-    ed: Editor,
+pub(crate) struct Bench {
+    pub(crate) ed: Editor,
 }
 
 impl Bench {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             ed: Editor::default(),
         }
     }
 
-    fn hydraulic() -> Self {
+    pub(crate) fn hydraulic() -> Self {
         Self {
             ed: Editor::new(fluidcraft_model::Document::new(
                 fluidcraft_model::Medium::Hydraulic,
@@ -24,7 +24,7 @@ impl Bench {
         }
     }
 
-    fn add(&mut self, kind: ComponentKind) -> ComponentId {
+    pub(crate) fn add(&mut self, kind: ComponentKind) -> ComponentId {
         match self.ed.execute(Command::AddComponent {
             kind,
             pos: Point::new(0.0, 0.0),
@@ -35,15 +35,15 @@ impl Bench {
         }
     }
 
-    fn valve(&mut self, spec: ValveSpec) -> ComponentId {
+    pub(crate) fn valve(&mut self, spec: ValveSpec) -> ComponentId {
         self.add(ComponentKind::Valve(spec))
     }
 
-    fn supply(&mut self) -> ComponentId {
+    pub(crate) fn supply(&mut self) -> ComponentId {
         self.add(ComponentKind::supply(6.0))
     }
 
-    fn connect(&mut self, a: ComponentId, pa: usize, b: ComponentId, pb: usize) {
+    pub(crate) fn connect(&mut self, a: ComponentId, pa: usize, b: ComponentId, pb: usize) {
         self.ed
             .execute(Command::Connect {
                 a: PortRef {
@@ -58,19 +58,19 @@ impl Bench {
             .unwrap();
     }
 
-    fn sim(&self) -> Simulation {
+    pub(crate) fn sim(&self) -> Simulation {
         Simulation::new(&self.ed.doc)
     }
 }
 
-fn position(sim: &Simulation, id: ComponentId) -> f64 {
+pub(crate) fn position(sim: &Simulation, id: ComponentId) -> f64 {
     match sim.view(id) {
         PartView::Cylinder { position, .. } => position,
         other => panic!("{other:?}"),
     }
 }
 
-fn gauge(sim: &Simulation, id: ComponentId) -> f64 {
+pub(crate) fn gauge(sim: &Simulation, id: ComponentId) -> f64 {
     match sim.view(id) {
         PartView::Gauge { bar } => bar,
         other => panic!("{other:?}"),
@@ -78,7 +78,11 @@ fn gauge(sim: &Simulation, id: ComponentId) -> f64 {
 }
 
 /// Run until `done` or `limit` seconds; return the time taken.
-fn time_until(sim: &mut Simulation, limit: f64, done: impl Fn(&Simulation) -> bool) -> f64 {
+pub(crate) fn time_until(
+    sim: &mut Simulation,
+    limit: f64,
+    done: impl Fn(&Simulation) -> bool,
+) -> f64 {
     let start = sim.time();
     while sim.time() - start < limit {
         sim.advance(0.005);
@@ -90,7 +94,7 @@ fn time_until(sim: &mut Simulation, limit: f64, done: impl Fn(&Simulation) -> bo
 }
 
 /// Run for any time: `advance` alone stops at `MAX_ADVANCE` per call.
-fn run(sim: &mut Simulation, seconds: f64) {
+pub(crate) fn run(sim: &mut Simulation, seconds: f64) {
     let mut left = seconds;
     while left > 1e-9 {
         let step = left.min(crate::MAX_ADVANCE);
@@ -1531,7 +1535,7 @@ fn history_records_pressures_and_switching_states_and_exports_csv() {
     assert_eq!(csv.lines().count(), h.times.len() + 1);
 }
 
-fn tandem_valve() -> ValveSpec {
+pub(crate) fn tandem_valve() -> ValveSpec {
     let mut v = ValveSpec::new(
         Ways::W43,
         vec![Actuator::Lever, Actuator::Spring],
@@ -1735,7 +1739,7 @@ fn accumulator_keeps_the_pressure_up_after_the_pump_stops() {
 #[test]
 fn a_pump_without_relief_stays_finite() {
     let mut b = Bench::hydraulic();
-    let pump = b.add(ComponentKind::HydraulicPump { flow_l_min: 20.0 });
+    let pump = b.add(ComponentKind::pump(20.0, false, 0.0));
     let g = b.add(ComponentKind::PressureGauge);
     b.connect(pump, 0, g, 0);
     let mut sim = b.sim();

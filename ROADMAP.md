@@ -43,17 +43,21 @@
 - [ ] Proximity sensors, counters, electrical diagram numbering (current paths, contact
       tables under coils)
 
-## M3: hydraulics (core done, see below)
-Shared solver core with oil: one medium per circuit, nearly incompressible oil (bulk
+## M3: hydraulics (done)
+Shared solver core with oil: the medium is worked out per network, nearly incompressible oil (bulk
 modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
 - [x] Power unit, pump, tank, accumulator, pressure-compensated flow control
 - [x] 4/3-way valves with closed, tandem, float and open centres
 - [x] Hydraulic symbols (filled triangles, tanks at return ports), P/T/A/B port names
 - [x] Hydraulic library and examples; gauges and colours scaled for 100+ bar
-- [ ] Not yet checked in the browser by eye (hydraulic symbols, library, examples)
-- [ ] Counterbalance valve, pilot-operated relief, variable pump, pressure-compensated
-      pump, differential (regenerative) circuits, hydraulic cylinder cushions tuned for oil
-- [ ] Mixed media in one circuit (air-over-oil) — currently one medium per circuit
+- [x] Checked in the browser by eye (symbols, library, examples)
+- [x] Counterbalance valve, pilot-operated relief (vent port X: plugged, unloading,
+      remote), variable pump, pressure-compensated pump, regenerative circuit example,
+      oil cushions checked (no pressure spike)
+- [x] Mixed media in one circuit: each network is air or oil (from its supplies, tanks
+      and converters); air-oil tank and pressure intensifier join them; air wired straight
+      into oil is reported. Library switch Pneumatic / Hydraulic works in any circuit.
+      Examples: air-over-oil feed, intensifier clamp
 
 ## Later (noted 2026-11-28)
 - Electrical extras: rung (current path) numbering, contact tables under coils, proximity

@@ -112,6 +112,9 @@ pub struct FluidApp {
     pub(crate) clipboard: Option<fluidcraft_model::Clip>,
     /// Sheet position of the pointer the last time it was over the sheet.
     pub(crate) pointer_sheet: Option<Point>,
+    /// Which library the palette shows. Follows the circuit's medium when one is loaded;
+    /// either can be used in any circuit (air and oil meet at converters).
+    pub(crate) library_medium: fluidcraft_model::Medium,
 }
 
 impl Default for FluidApp {
@@ -148,6 +151,7 @@ impl FluidApp {
             last_history: None,
             clipboard: None,
             pointer_sheet: None,
+            library_medium: fluidcraft_model::Medium::Pneumatic,
         }
     }
 
@@ -185,6 +189,7 @@ impl FluidApp {
 
     pub(crate) fn load(&mut self, doc: Document, name: Option<String>) {
         self.stop_simulation();
+        self.library_medium = doc.medium;
         self.editor.replace(doc);
         self.last_history = None;
         self.saved_revision = self.editor.revision;
@@ -217,12 +222,34 @@ impl FluidApp {
     pub(crate) fn start_simulation(&mut self) {
         self.placing = None;
         self.drag = Drag::None;
+        let sim = Simulation::new(&self.editor.doc);
+        let conflicts: Vec<String> = sim
+            .media()
+            .conflicts
+            .iter()
+            .filter_map(|id| self.editor.doc.component(*id))
+            .map(|c| {
+                if c.label.is_empty() {
+                    c.kind.display_name().to_string()
+                } else {
+                    c.label.clone()
+                }
+            })
+            .collect();
+        self.status = if conflicts.is_empty() {
+            "Simulating. Click pushbuttons and levers to operate valves.".into()
+        } else {
+            format!(
+                "Air and oil meet without a converter (treated as oil): {}. \
+                 Join them through an air-oil tank or intensifier.",
+                conflicts.join(", ")
+            )
+        };
         self.sim = Some(SimState {
-            sim: Simulation::new(&self.editor.doc),
+            sim,
             paused: false,
             speed: 1.0,
         });
-        self.status = "Simulating. Click pushbuttons and levers to operate valves.".into();
     }
 
     pub(crate) fn stop_simulation(&mut self) {
@@ -894,6 +921,67 @@ mod tests {
         }
         // 200 mm at 10 l/min into a 40 mm bore: about 1.5 s.
         assert!(t > 1.2 && t < 2.0, "{t:.2} s");
+    }
+
+    fn first_valve(doc: &Document) -> ComponentId {
+        doc.components
+            .iter()
+            .find(|c| matches!(c.kind, ComponentKind::Valve(_)))
+            .unwrap()
+            .id
+    }
+
+    fn time_to_end(sim: &mut Simulation, doc: &Document, limit: f64) -> f64 {
+        let mut t = 0.0;
+        while cylinder_position(sim, doc) < 1.0 && t < limit {
+            run(sim, 0.05);
+            t += 0.05;
+        }
+        t
+    }
+
+    #[test]
+    fn air_over_oil_and_intensifier_examples_work() {
+        let doc = example("Air-over-oil feed");
+        assert!(doc.media().is_mixed());
+        let mut sim = Simulation::new(&doc);
+        let valve = first_valve(&doc);
+        run(&mut sim, 0.3);
+        sim.set_pressed(valve, true, true);
+        sim.set_pressed(valve, true, false);
+        let t = time_to_end(&mut sim, &doc, 10.0);
+        assert!(t > 0.3 && t < 10.0, "air-over-oil extends in {t:.2} s");
+
+        let doc = example("Pressure intensifier");
+        let mut sim = Simulation::new(&doc);
+        run(&mut sim, 0.3);
+        sim.set_pressed(first_valve(&doc), true, true);
+        run(&mut sim, 2.0);
+        let oil = match sim.view(by_label(&doc, "Oil")) {
+            fluidcraft_sim::PartView::Gauge { bar } => bar,
+            other => panic!("{other:?}"),
+        };
+        assert!(oil > 50.0, "intensified to {oil:.1} bar");
+    }
+
+    #[test]
+    fn regenerative_and_counterbalance_examples_work() {
+        let doc = example("Regenerative circuit");
+        let mut sim = Simulation::new(&doc);
+        run(&mut sim, 0.3);
+        sim.set_pressed(first_valve(&doc), true, true);
+        sim.set_pressed(first_valve(&doc), true, false);
+        // 400 mm at 10 l/min over a 22 mm rod: about 0.9 s.
+        let t = time_to_end(&mut sim, &doc, 5.0);
+        assert!(t > 0.6 && t < 1.3, "regenerative stroke {t:.2} s");
+
+        let doc = example("Counterbalance valve");
+        let mut sim = Simulation::new(&doc);
+        run(&mut sim, 1.0);
+        assert!(cylinder_position(&sim, &doc) < 0.02, "the load is held");
+        sim.set_pressed(first_valve(&doc), true, true);
+        let t = time_to_end(&mut sim, &doc, 5.0);
+        assert!(t > 1.2 && t < 2.2, "lowered at pump speed: {t:.2} s");
     }
 
     #[test]
