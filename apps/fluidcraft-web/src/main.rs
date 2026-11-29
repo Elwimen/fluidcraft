@@ -204,10 +204,21 @@ mod web {
             else {
                 return;
             };
+            let mut options = eframe::WebOptions::default();
+            // `?webgl` draws with WebGL2 where WebGPU is missing or misbehaves.
+            let query = web_sys::window()
+                .and_then(|w| w.location().search().ok())
+                .unwrap_or_default();
+            if query.contains("webgl")
+                && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) =
+                    &mut options.wgpu_options.wgpu_setup
+            {
+                create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+            }
             let result = eframe::WebRunner::new()
                 .start(
                     canvas,
-                    eframe::WebOptions::default(),
+                    options,
                     Box::new(|_cc| {
                         let mut fluid = FluidApp::new();
                         if let Some(s) = storage()

@@ -12,9 +12,11 @@
 #![forbid(unsafe_code)]
 
 mod canvas;
+mod chrome;
 mod diagram;
 mod edit;
 pub mod examples;
+mod icons;
 mod panels;
 mod routing;
 mod symbols;
@@ -115,6 +117,18 @@ pub struct FluidApp {
     /// Which library the palette shows. Follows the circuit's medium when one is loaded;
     /// either can be used in any circuit (air and oil meet at converters).
     pub(crate) library_medium: fluidcraft_model::Medium,
+    /// The ribbon tab shown.
+    pub(crate) ribbon_tab: chrome::Tab,
+    /// The bar or ribbon menu that is open.
+    pub(crate) open_menu: Option<chrome::OpenMenu>,
+    /// Dark theme; `theme_changed` asks for it to be applied on the next frame.
+    pub(crate) dark: bool,
+    pub(crate) theme_changed: bool,
+    pub(crate) show_library: bool,
+    /// The kit's fonts, icons and theme are installed in the context.
+    installed: bool,
+    /// Text a command put on the system clipboard, handed to egui on the next frame.
+    pending_copy: Option<String>,
 }
 
 impl Default for FluidApp {
@@ -152,6 +166,13 @@ impl FluidApp {
             clipboard: None,
             pointer_sheet: None,
             library_medium: fluidcraft_model::Medium::Pneumatic,
+            ribbon_tab: chrome::Tab::Circuit,
+            open_menu: None,
+            dark: false,
+            theme_changed: false,
+            show_library: true,
+            installed: false,
+            pending_copy: None,
         }
     }
 
@@ -222,6 +243,7 @@ impl FluidApp {
     pub(crate) fn start_simulation(&mut self) {
         self.placing = None;
         self.drag = Drag::None;
+        self.ribbon_tab = chrome::Tab::Simulate;
         let sim = Simulation::new(&self.editor.doc);
         let conflicts: Vec<String> = sim
             .media()
@@ -425,34 +447,37 @@ impl FluidApp {
 
     /// Draw the whole application for one frame.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<FileAction> {
-        let theme = Theme::new(ui.visuals().dark_mode);
         let ctx = ui.ctx().clone();
-        let mut action = self.shortcuts(&ctx);
-        egui::Panel::top("menu").show(ui, |ui| {
-            if let Some(a) = self.menu_bar(ui) {
-                action = Some(a);
-            }
-        });
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &theme));
-        if self.show_diagram && (self.sim.is_some() || self.last_history.is_some()) {
-            egui::Panel::bottom("diagram")
-                .resizable(true)
-                .default_size(170.0)
-                .min_size(80.0)
-                .show(ui, |ui| self.diagram(ui, &theme));
+        if !self.installed {
+            self.installed = true;
+            self.dark = ctx.system_theme() == Some(egui::Theme::Dark);
+            chrome::install(&ctx, self.dark);
+        } else if self.theme_changed {
+            chrome::set_theme(&ctx, self.dark);
         }
-        egui::Panel::left("library")
-            .default_size(220.0)
-            .show(ui, |ui| self.library(ui, &theme));
-        egui::Panel::right("properties")
-            .default_size(250.0)
-            .show(ui, |ui| self.properties(ui));
+        self.theme_changed = false;
+        solidcraft_ui_registry::clear_handles();
+        let theme = Theme::new(self.dark);
+        if let Some(text) = self.pending_copy.take() {
+            ctx.copy_text(text);
+        }
+        let mut action = self.shortcuts(&ctx);
+        if let Some(a) = self.app_bar(ui) {
+            action = Some(a);
+        }
+        if let Some(a) = self.ribbon(ui) {
+            action = Some(a);
+        }
+        self.status_bar(ui, &theme);
+        self.side_panels(ui, &theme);
         let selection = self.selection.clone();
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, &theme));
         if self.selection != selection {
             // The panels were drawn before the sheet changed the selection this frame.
             ctx.request_repaint();
+        }
+        if let Some(a) = self.menus(&ctx) {
+            action = Some(a);
         }
         if action.is_none() {
             action = self.pending_action.take();
@@ -467,279 +492,47 @@ impl FluidApp {
         action
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<FileAction> {
-        let mut action = None;
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New pneumatic circuit").clicked() {
-                    self.new_circuit(fluidcraft_model::Medium::Pneumatic);
-                    ui.close();
-                }
-                if ui.button("New hydraulic circuit").clicked() {
-                    self.new_circuit(fluidcraft_model::Medium::Hydraulic);
-                    ui.close();
-                }
-                if ui.button("Open…  Ctrl+O").clicked() {
-                    action = Some(FileAction::Open);
-                    ui.close();
-                }
-                if ui.button("Save  Ctrl+S").clicked() {
-                    action = self.save_action(false);
-                    ui.close();
-                }
-                if ui.button("Save as…  Ctrl+Shift+S").clicked() {
-                    action = self.save_action(true);
-                    ui.close();
-                }
-                ui.separator();
-                ui.menu_button("Examples", |ui| {
-                    for (name, doc) in examples::all() {
-                        if ui.button(name).clicked() {
-                            self.load(doc, Some(name.to_string()));
-                            ui.close();
-                        }
-                    }
-                });
-            });
-            ui.menu_button("Edit", |ui| {
-                let editing = self.sim.is_none();
-                if ui
-                    .add_enabled(
-                        editing && self.editor.can_undo(),
-                        egui::Button::new("Undo  Ctrl+Z"),
-                    )
-                    .clicked()
-                {
-                    self.undo();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        editing && self.editor.can_redo(),
-                        egui::Button::new("Redo  Ctrl+Y"),
-                    )
-                    .clicked()
-                {
-                    self.redo();
-                    ui.close();
-                }
-                ui.separator();
-                let comps = !self.selected_components().is_empty();
-                let has_sel = self.selection != Selection::None;
-                if ui
-                    .add_enabled(editing && comps, egui::Button::new("Cut  Ctrl+X"))
-                    .clicked()
-                {
-                    if let Some(text) = self.copy_selection() {
-                        ui.ctx().copy_text(text);
-                        self.delete_selection();
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(comps, egui::Button::new("Copy  Ctrl+C"))
-                    .clicked()
-                {
-                    if let Some(text) = self.copy_selection() {
-                        ui.ctx().copy_text(text);
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        editing && self.clipboard.is_some(),
-                        egui::Button::new("Paste  Ctrl+V"),
-                    )
-                    .clicked()
-                {
-                    if let Some(clip) = self.clipboard.clone() {
-                        self.paste(clip, false);
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(editing && comps, egui::Button::new("Duplicate  Ctrl+D"))
-                    .clicked()
-                {
-                    self.duplicate_selection();
-                    ui.close();
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(editing, egui::Button::new("Select all  Ctrl+A"))
-                    .clicked()
-                {
-                    self.select_all();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(editing && has_sel, egui::Button::new("Delete  Del"))
-                    .clicked()
-                {
-                    self.delete_selection();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(editing && comps, egui::Button::new("Rotate  R"))
-                    .clicked()
-                {
-                    self.rotate_selection();
-                    ui.close();
-                }
-            });
-            ui.menu_button("View", |ui| {
-                if ui.button("Fit circuit").clicked() {
-                    self.fit_pending = true;
-                    ui.close();
-                }
-                ui.checkbox(&mut self.show_port_numbers, "Port numbers");
-                ui.checkbox(&mut self.show_diagram, "State diagram");
-            });
-            ui.menu_button("Simulation", |ui| {
-                let label = if self.sim.is_some() {
-                    "Stop  F5"
-                } else {
-                    "Start  F5"
-                };
-                if ui.button(label).clicked() {
-                    self.toggle_simulation();
-                    ui.close();
-                }
-            });
-        });
-        action
+    /// Put text on the system clipboard (on the next frame, where egui's context is at hand).
+    pub(crate) fn copy_to_system(&mut self, text: String) {
+        self.pending_copy = Some(text);
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let running = self.sim.is_some();
-            if ui
-                .add_enabled(!running, egui::Button::new("▶ Start"))
-                .on_hover_text("Start the simulation (F5)")
-                .clicked()
-            {
-                self.start_simulation();
-            }
-            let paused = self.sim.as_ref().is_some_and(|s| s.paused);
-            if ui
-                .add_enabled(
-                    running,
-                    egui::Button::new(if paused { "▶ Resume" } else { "⏸ Pause" }),
-                )
-                .on_hover_text("Pause or resume (Space)")
-                .clicked()
-            {
-                self.toggle_pause();
-            }
-            if ui
-                .add_enabled(paused, egui::Button::new("⏭ Step"))
-                .on_hover_text("Advance 10 ms while paused")
-                .clicked()
-                && let Some(s) = &mut self.sim
-            {
-                s.sim.advance(0.01);
-            }
-            if ui
-                .add_enabled(running, egui::Button::new("■ Stop"))
-                .on_hover_text("Stop and return to editing (F5)")
-                .clicked()
-            {
-                self.stop_simulation();
-            }
-            if ui
-                .add_enabled(running, egui::Button::new("⟲ Reset"))
-                .on_hover_text("Restart the simulation from rest")
-                .clicked()
-            {
-                self.start_simulation();
-            }
-            if let Some(s) = &mut self.sim {
-                ui.separator();
-                ui.label("Speed");
-                ui.add(
-                    egui::Slider::new(&mut s.speed, 0.02..=1.0)
-                        .logarithmic(true)
-                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
-                );
-            }
-            ui.separator();
-            let editing = !running;
-            if ui
-                .add_enabled(editing && self.editor.can_undo(), egui::Button::new("Undo"))
-                .on_hover_text("Undo")
-                .clicked()
-            {
-                self.undo();
-            }
-            if ui
-                .add_enabled(editing && self.editor.can_redo(), egui::Button::new("Redo"))
-                .on_hover_text("Redo")
-                .clicked()
-            {
-                self.redo();
-            }
-            if ui
-                .add_enabled(
-                    editing && !self.selected_components().is_empty(),
-                    egui::Button::new("⟳ Rotate"),
-                )
-                .clicked()
-            {
-                self.rotate_selection();
-            }
-            if ui
-                .add_enabled(
-                    editing && self.selection != Selection::None,
-                    egui::Button::new("🗑 Delete"),
-                )
-                .clicked()
-            {
-                self.delete_selection();
-            }
-            if ui
-                .button("⛶ Fit")
-                .on_hover_text("Fit the circuit in the window")
-                .clicked()
-            {
-                self.fit_pending = true;
-            }
-        });
-    }
-
-    fn status_bar(&self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.horizontal(|ui| {
-            match &self.sim {
-                Some(s) => {
-                    let state = if s.paused { "Paused" } else { "Running" };
-                    ui.label(format!("{state} · t = {:.2} s", s.sim.time()));
-                    if s.sim.short_circuit() {
-                        ui.colored_label(
-                            theme.warn,
-                            "Short circuit: +24 V is connected straight to 0 V",
-                        );
-                    }
-                    let leak = s.sim.leak_l_per_min();
-                    if leak > 0.5 {
-                        ui.colored_label(
-                            theme.warn,
-                            if s.sim.is_hydraulic() {
-                                format!("Oil escaping from open ports: {leak:.1} l/min")
-                            } else {
-                                format!("Air escaping from open ports: {leak:.0} l/min")
-                            },
-                        );
-                    }
-                }
-                None => {
-                    ui.label("Editing");
-                }
-            }
-            ui.separator();
-            ui.label(&self.status);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(format!("{:.0} %", self.view.zoom * 100.0));
-            });
-        });
+    /// The library (left), properties (right) and state diagram (bottom) as kit panels.
+    fn side_panels(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        use solidcraft_ui_kit as kit;
+        let ctx = ui.ctx().clone();
+        let t = solidcraft_theme::Tokens::get();
+        let container = kit::Container::new(&ctx, kit::Surface::Panel);
+        let margin = egui::Margin::same(t.space_8 as i8);
+        if self.show_diagram && (self.sim.is_some() || self.last_history.is_some()) {
+            let panel = container
+                .edge("diagram", kit::Edge::Bottom)
+                .resizable(true)
+                .default_size(170.0)
+                .min_size(80.0);
+            let frame = container
+                .frame(&ctx, t.panel, kit::frame::Side::Left)
+                .inner_margin(margin);
+            container.show_edge(ui, panel, frame, |ui| self.diagram(ui, theme));
+        }
+        if self.show_library {
+            let panel = container
+                .edge("library", kit::Edge::Left)
+                .default_size(230.0)
+                .resizable(true);
+            let frame = container
+                .frame(&ctx, t.panel, kit::frame::Side::Left)
+                .inner_margin(margin);
+            container.show_edge(ui, panel, frame, |ui| self.library(ui, theme));
+        }
+        let panel = container
+            .edge("properties", kit::Edge::Right)
+            .default_size(260.0)
+            .resizable(true);
+        let frame = container
+            .frame(&ctx, t.panel, kit::frame::Side::Right)
+            .inner_margin(margin);
+        container.show_edge(ui, panel, frame, |ui| self.properties(ui));
     }
 }
 

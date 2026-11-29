@@ -22,7 +22,13 @@ classic educational fluid-power simulators, with a modern egui UI.
   `wasm32-unknown-unknown`: no threads, no `std::fs`, no native-only crates.
 - **Assets.** Symbols are drawn as vectors in `crates/ui-egui/src/symbols.rs`. Any added
   asset is original or openly licensed and gets a row in `ATTRIBUTION.md`.
-- **Colours** come from `Theme` tokens (`crates/ui-egui/src/theme.rs`).
+- **Interface**: SolidCraft's shared UI kit (`solidcraft-ui-kit`, `-theme`, `-ui-text`,
+  `-ui-registry`, MIT OR Apache-2.0), pinned by git revision with the matching `egui-wgpu` /
+  `winit` patches; window chrome in `crates/ui-egui/src/chrome.rs`. Never depend on
+  `solidcraft-look` or copy SolidCraft icon SVGs: they are under the SolidCraft Brand Licence.
+  FluidCraft's icons are its own (`crates/ui-egui/src/icons.rs`).
+- **Colours** come from `Theme` tokens (`crates/ui-egui/src/theme.rs`), which follow the kit's
+  `solidcraft_theme::Tokens` for everything that is not circuit-specific.
 - **Licences.** Dependencies must be MIT, Apache-2.0, BSD, ISC, Zlib, OFL or CC0/CC-BY.
   No GPL/LGPL/AGPL code, not even reading it.
 - Commits: no agent attribution lines.

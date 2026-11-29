@@ -29,7 +29,19 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The sheet's colours for the light or dark theme. Generic roles (text, dimmed text,
+    /// warnings) follow the UI kit's tokens; the circuit's own colours (lines, selection,
+    /// symbols) are FluidCraft's: selection stays orange, apart from blue pressure.
     pub fn new(dark: bool) -> Self {
+        let t = solidcraft_theme::Tokens::get();
+        let mut theme = Self::circuit(dark);
+        theme.text = t.text;
+        theme.text_dim = t.text_dim;
+        theme.warn = t.warning;
+        theme
+    }
+
+    fn circuit(dark: bool) -> Self {
         if dark {
             Self {
                 sheet: Color32::from_rgb(0x1b, 0x1e, 0x23),

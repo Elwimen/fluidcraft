@@ -11,15 +11,34 @@ use fluidcraft_sim::PartView;
 
 use crate::{FluidApp, Selection, Theme, symbols};
 
+/// How to use the editor: in the properties panel when nothing is selected, and under Help.
+pub(crate) const TIPS: [&str; 8] = [
+    "Drag from one port to another to lay a line.",
+    "Drag a component to move it; R or double-click rotates it.",
+    "Drag on the empty sheet to select several; Shift-click adds or removes.",
+    "Ctrl+C, Ctrl+V and Ctrl+D copy, paste and duplicate.",
+    "Drag a line segment to move it.",
+    "Scroll to zoom; drag with the middle or right button to pan.",
+    "Ports without a line are open (a red ring): air vents, oil drains to the tank.",
+    "F5 starts the simulation; click pushbuttons and levers to operate valves.",
+];
+
 impl FluidApp {
     pub(crate) fn library(&mut self, ui: &mut Ui, theme: &Theme) {
         use fluidcraft_model::Medium;
-        ui.horizontal(|ui| {
-            ui.heading("Library");
-            for m in [Medium::Pneumatic, Medium::Hydraulic] {
-                ui.selectable_value(&mut self.library_medium, m, m.label());
-            }
-        });
+        use solidcraft_ui_kit as kit;
+        ui.heading("Library");
+        let media = [Medium::Pneumatic, Medium::Hydraulic];
+        let mut chosen = usize::from(self.library_medium == Medium::Hydraulic);
+        if kit::segmented(
+            ui,
+            &mut chosen,
+            &["Pneumatic", "Hydraulic"],
+            kit::Segments::default(),
+        ) && let Some(m) = media.get(chosen)
+        {
+            self.library_medium = *m;
+        }
         let hydraulic = self.library_medium == Medium::Hydraulic;
         ui.label(
             egui::RichText::new("Click or drag onto the sheet. Shift keeps placing.")
@@ -164,21 +183,7 @@ impl FluidApp {
                 ));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("How to").strong());
-                let open_ports = if doc.medium == fluidcraft_model::Medium::Hydraulic {
-                    "Ports without a line drain to the tank (red ring)."
-                } else {
-                    "Ports without a line are open to atmosphere (red ring)."
-                };
-                for tip in [
-                    "Drag from one port to another to lay a line.",
-                    "Drag a component to move it; R or double-click rotates it.",
-                    "Drag on the empty sheet to select several; Shift-click adds or removes.",
-                    "Ctrl+C, Ctrl+V and Ctrl+D copy, paste and duplicate.",
-                    "Drag a line segment to move it.",
-                    "Scroll to zoom; drag with the middle or right button to pan.",
-                    open_ports,
-                    "F5 starts the simulation; click pushbuttons and levers to operate valves.",
-                ] {
+                for tip in TIPS {
                     ui.label(format!("• {tip}"));
                 }
             }
