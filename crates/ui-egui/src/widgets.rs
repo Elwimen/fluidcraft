@@ -41,12 +41,18 @@ pub(crate) fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) 
 pub(crate) fn toggle(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     let height = ui.spacing().interact_size.y;
     let switch = vec2(height * 1.7, height * 0.9);
-    let galley = ui.painter().layout_no_wrap(
+    // Long labels wrap within the panel rather than widening it.
+    let wrap = (ui.available_width() - switch.x - 8.0).max(40.0);
+    let galley = ui.painter().layout(
         text.to_owned(),
         egui::TextStyle::Body.resolve(ui.style()),
         ui.visuals().text_color(),
+        wrap,
     );
-    let size = vec2(switch.x + 8.0 + galley.size().x, height);
+    let size = vec2(
+        switch.x + 8.0 + galley.size().x,
+        height.max(galley.size().y),
+    );
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -97,18 +103,36 @@ pub(crate) fn number_row(
     let body = |ui: &mut Ui, v: &mut f64| {
         ui.vertical(|ui| {
             ui.label(egui::RichText::new(label).small());
-            ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(40.0);
-            // A rail that shows on light panels too.
-            ui.visuals_mut().widgets.inactive.bg_fill = rail(ui);
-            ui.add(
-                egui::Slider::new(v, range.clone())
-                    .logarithmic(wide)
-                    .suffix(suffix)
-                    .max_decimals(2)
-                    .handle_shape(egui::style::HandleShape::Circle)
-                    .trailing_fill(true),
-            )
-            .changed()
+            // The value box first, from the right, then the slider gets exactly the rest:
+            // never wider than the panel, so the panel cannot grow with its content.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let typed = ui
+                        .add(
+                            egui::DragValue::new(v)
+                                .range(range.clone())
+                                .speed((hi - lo).abs() / 300.0)
+                                .max_decimals(2)
+                                .suffix(suffix),
+                        )
+                        .changed();
+                    ui.spacing_mut().slider_width = (ui.available_width() - 2.0).max(20.0);
+                    // A rail that shows on light panels too.
+                    ui.visuals_mut().widgets.inactive.bg_fill = rail(ui);
+                    let slid = ui
+                        .add(
+                            egui::Slider::new(v, range.clone())
+                                .logarithmic(wide)
+                                .show_value(false)
+                                .handle_shape(egui::style::HandleShape::Circle)
+                                .trailing_fill(true),
+                        )
+                        .changed();
+                    typed || slid
+                })
+                .inner
+            })
+            .inner
         })
         .inner
     };
@@ -376,4 +400,57 @@ pub(crate) fn choice_row<T: PartialEq + Copy>(
 /// The colour of an unfilled slider rail, scale or bar: visible on light and dark panels.
 fn rail(ui: &Ui) -> egui::Color32 {
     ui.visuals().weak_text_color().gamma_multiply(0.3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lay `add` out in a column `width` wide for a few frames; return the widest it got.
+    fn widest(width: f32, mut add: impl FnMut(&mut Ui)) -> f32 {
+        let ctx = egui::Context::default();
+        let mut widest: f32 = 0.0;
+        for _ in 0..5 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, 560.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                card(&mut child, "Parameters", |ui| add(ui));
+                widest = widest.max(child.min_rect().width());
+            });
+            // Nothing renders here: drop the frame's texture changes.
+            out.textures_delta.clear();
+        }
+        widest
+    }
+
+    #[test]
+    fn rows_never_ask_for_more_than_the_panel_width() {
+        for width in [180.0, 240.0, 320.0] {
+            let used = widest(width, |ui| {
+                let mut flow = 10_000.0;
+                number_row(ui, "Nominal flow", &mut flow, 1.0..=50_000.0, " l/min");
+                let mut p = 6.0;
+                number_row(ui, "Pressure", &mut p, 0.0..=700.0, " bar");
+                let mut on = true;
+                toggle(
+                    ui,
+                    &mut on,
+                    "Rodless (linear drive with carriage), a long label",
+                );
+                let mut marks = vec![Mark {
+                    label: "a1".into(),
+                    position_mm: 50.0,
+                }];
+                stroke_bar(ui, &mut marks, 200.0, "A1");
+            });
+            assert!(
+                used <= width + 0.5,
+                "{used} wide in a {width} panel: the panel would grow"
+            );
+        }
+    }
 }

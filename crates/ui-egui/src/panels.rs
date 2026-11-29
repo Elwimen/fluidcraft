@@ -87,37 +87,40 @@ impl FluidApp {
             .collect();
         let searching = !self.library_query.trim().is_empty();
         ui.horizontal(|ui| {
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.library_query)
-                    .hint_text("Search components")
-                    .char_limit(MAX_QUERY)
-                    .desired_width((ui.available_width() - 28.0).max(60.0)),
-            );
-            let (enter, escape) = ui.input(|i| {
-                (
-                    i.key_pressed(egui::Key::Enter),
-                    i.key_pressed(egui::Key::Escape),
-                )
-            });
-            if field.lost_focus() && enter {
-                // Enter picks the first match for placing.
-                if let Some(first) = entries.first()
-                    && self.sim.is_none()
+            // The clear button first, from the right; the field fills exactly the rest.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if searching
+                    && ui
+                        .small_button("x")
+                        .on_hover_text("Clear the search")
+                        .clicked()
                 {
-                    self.placing = Some(first.kind.clone());
-                    self.selection = crate::Selection::None;
+                    self.library_query.clear();
                 }
-            } else if escape && (field.has_focus() || field.lost_focus()) {
-                self.library_query.clear();
-            }
-            if searching
-                && ui
-                    .small_button("x")
-                    .on_hover_text("Clear the search")
-                    .clicked()
-            {
-                self.library_query.clear();
-            }
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.library_query)
+                        .hint_text("Search components")
+                        .char_limit(MAX_QUERY)
+                        .desired_width(f32::INFINITY),
+                );
+                let (enter, escape) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Escape),
+                    )
+                });
+                if field.lost_focus() && enter {
+                    // Enter picks the first match for placing.
+                    if let Some(first) = entries.first()
+                        && self.sim.is_none()
+                    {
+                        self.placing = Some(first.kind.clone());
+                        self.selection = crate::Selection::None;
+                    }
+                } else if escape && (field.has_focus() || field.lost_focus()) {
+                    self.library_query.clear();
+                }
+            });
         });
         if searching && entries.is_empty() {
             ui.add_space(6.0);
@@ -328,10 +331,17 @@ impl FluidApp {
             });
             ui.horizontal(|ui| {
                 ui.label("Label");
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut label)
-                        .desired_width((ui.available_width() - 40.0).max(40.0)),
-                );
+                // The button first, from the right; the field takes exactly the rest.
+                let (field, turn) = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let turn = ui.button("⟳").on_hover_text("Rotate 90° (R)").clicked();
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut label).desired_width(f32::INFINITY),
+                        );
+                        (field, turn)
+                    })
+                    .inner;
+                rotate = turn;
                 if field.changed() {
                     let _ = self.editor.execute_merged(
                         Command::SetLabel {
@@ -341,7 +351,6 @@ impl FluidApp {
                         merge_key(id, 0),
                     );
                 }
-                rotate = ui.button("⟳").on_hover_text("Rotate 90° (R)").clicked();
             });
         });
         if rotate {
