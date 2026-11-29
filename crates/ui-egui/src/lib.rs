@@ -270,7 +270,8 @@ impl FluidApp {
 
     pub(crate) fn load(&mut self, doc: Document, name: Option<String>) {
         self.stop_simulation();
-        self.library_medium = doc.medium;
+        // Show the part list that matches what the circuit is made of.
+        self.library_medium = doc.media().main();
         self.editor.replace(doc);
         self.last_history = None;
         self.saved_revision = self.editor.revision;
@@ -500,9 +501,11 @@ impl FluidApp {
         self.selection = Selection::None;
     }
 
-    pub(crate) fn new_circuit(&mut self, medium: fluidcraft_model::Medium) {
-        self.load(Document::new(medium), None);
-        self.status = format!("New {} circuit.", medium.label().to_lowercase());
+    /// An empty circuit. Air and oil parts can both go in it; each network takes its medium
+    /// from what is connected.
+    pub(crate) fn new_circuit(&mut self) {
+        self.load(Document::new(fluidcraft_model::Medium::Pneumatic), None);
+        self.status = "New circuit.".into();
     }
 
     /// Draw the whole application for one frame.

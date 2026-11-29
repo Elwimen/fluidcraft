@@ -332,26 +332,6 @@ impl FluidApp {
                         ("select_all", "Select all", "select_all", editing, false),
                     ],
                 ),
-                group(
-                    "library",
-                    "Library",
-                    &[
-                        (
-                            "lib_pneumatic",
-                            "Pneumatic",
-                            "air",
-                            true,
-                            self.library_medium == Medium::Pneumatic,
-                        ),
-                        (
-                            "lib_hydraulic",
-                            "Hydraulic",
-                            "oil",
-                            true,
-                            self.library_medium == Medium::Hydraulic,
-                        ),
-                    ],
-                ),
             ],
             // The Components tab draws its own row (library_place.rs).
             Tab::Components => Vec::new(),
@@ -793,18 +773,7 @@ impl FluidApp {
         };
         match which {
             "file" => vec![
-                with(
-                    item("new_pneumatic", "New pneumatic circuit", "new"),
-                    "",
-                    editing,
-                    None,
-                ),
-                with(
-                    item("new_hydraulic", "New hydraulic circuit", "new"),
-                    "",
-                    editing,
-                    None,
-                ),
+                with(item("new", "New circuit", "new"), "", editing, None),
                 MenuRow::Sep,
                 with(item("open", "Open…", "open"), "Ctrl+O", true, None),
                 with(item("save", "Save", "save"), "Ctrl+S", true, None),
@@ -820,7 +789,7 @@ impl FluidApp {
             "examples" => {
                 let mut v = vec![MenuRow::Heading("Examples".into())];
                 for (name, doc) in examples::all() {
-                    let icon = if doc.medium == Medium::Hydraulic {
+                    let icon = if doc.media().main() == Medium::Hydraulic {
                         "oil"
                     } else {
                         "air"
@@ -918,8 +887,7 @@ impl FluidApp {
     pub(crate) fn run_command(&mut self, id: &str) -> Option<FileAction> {
         let editing = self.sim.is_none();
         match id {
-            "new_pneumatic" if editing => self.new_circuit(Medium::Pneumatic),
-            "new_hydraulic" if editing => self.new_circuit(Medium::Hydraulic),
+            "new" if editing => self.new_circuit(),
             "open" => return Some(FileAction::Open),
             "save" => return self.save_action(false),
             "save_as" => return self.save_action(true),
@@ -946,14 +914,6 @@ impl FluidApp {
             "delete" if editing => self.delete_selection(),
             "select_all" if editing => self.select_all(),
             "tidy" if editing => self.tidy_now(),
-            "lib_pneumatic" => {
-                self.library_medium = Medium::Pneumatic;
-                self.show_library = true;
-            }
-            "lib_hydraulic" => {
-                self.library_medium = Medium::Hydraulic;
-                self.show_library = true;
-            }
             "start" if editing => self.start_simulation(),
             "pause" => self.toggle_pause(),
             "step" => {

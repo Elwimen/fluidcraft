@@ -30,7 +30,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         tool(
             "new_circuit",
-            "Start an empty circuit. Its medium is the default for networks without a supply; air and oil can be mixed through converters.",
+            "Start an empty circuit. Air and oil parts can both go in it: each network takes its medium from what is connected (supply, pump, tank …), and a network with nothing deciding it follows the rest of the circuit. `medium` (optional, default pneumatic) only matters while nothing in the circuit decides.",
             obj(
                 json!({"medium": {"type": "string", "enum": ["pneumatic", "hydraulic"]}}),
                 &[],

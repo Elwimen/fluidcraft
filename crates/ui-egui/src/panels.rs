@@ -81,11 +81,34 @@ impl FluidApp {
                 .weak(),
         );
         ui.add_space(4.0);
-        let entries: Vec<_> = ComponentKind::library_for(self.library_medium)
+        let searching = !self.library_query.trim().is_empty();
+        // A circuit can mix air and oil: a search looks in both part lists (the shown one
+        // first, then what only the other one has).
+        let mut entries: Vec<_> = ComponentKind::library_for(self.library_medium)
             .into_iter()
             .filter(|e| library_matches(e, &self.library_query))
             .collect();
-        let searching = !self.library_query.trim().is_empty();
+        if searching {
+            let other = if self.library_medium == Medium::Hydraulic {
+                Medium::Pneumatic
+            } else {
+                Medium::Hydraulic
+            };
+            let extra: Vec<_> = ComponentKind::library_for(other)
+                .into_iter()
+                .filter(|e| library_matches(e, &self.library_query))
+                .filter(|e| !entries.iter().any(|x| x.name == e.name))
+                .collect();
+            entries.extend(extra);
+            // Back into palette order, so each category shows once.
+            let rank = |c: &str| {
+                fluidcraft_model::component::LIBRARY_CATEGORIES
+                    .iter()
+                    .position(|x| *x == c)
+                    .unwrap_or(usize::MAX)
+            };
+            entries.sort_by_key(|e| rank(e.category));
+        }
         ui.horizontal(|ui| {
             // The clear button first, from the right; the field fills exactly the rest.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -320,7 +343,8 @@ impl FluidApp {
             self.selection = Selection::None;
             return;
         };
-        let hydraulic = self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic;
+        // Drawn and labelled in the medium of its own network.
+        let hydraulic = self.editor.doc.media().is_oil(id);
         let mut label = c.label.clone();
         let mut rotate = false;
         crate::widgets::card(ui, "", |ui| {
@@ -392,7 +416,7 @@ impl FluidApp {
             marks: &marks,
             relays: &relays,
             solenoids: &solenoids,
-            hydraulic: self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic,
+            hydraulic,
         };
         let changed = crate::widgets::card(ui, "Parameters", |ui| edit_kind(ui, &mut kind, &cx));
         if changed
@@ -425,7 +449,7 @@ impl FluidApp {
         ui.heading("Live settings");
         ui.label(egui::RichText::new(name).strong());
         let mut kind = c.kind.clone();
-        let hydraulic = self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic;
+        let hydraulic = self.editor.doc.media().is_oil(id);
         if edit_live(ui, &mut kind, hydraulic) && kind != c.kind {
             let applied = self.sim.as_mut().is_some_and(|s| s.sim.retune(id, &kind));
             if applied {

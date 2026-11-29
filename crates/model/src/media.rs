@@ -4,7 +4,9 @@
 //! tank, pressure intensifier). Ports joined by lines, and the fluid ports of one component,
 //! carry the same medium; such a group is an island. An island is oil when it holds an oil
 //! part (pump, tank …) or the oil side of a converter, air when it holds an air part
-//! (supply, silencer …), and otherwise follows the document's medium.
+//! (supply, silencer …). An island with neither follows the rest of the circuit: oil when
+//! every decided island is oil, air otherwise. Only a circuit with no decided island at all
+//! falls back to the medium stored in the file (older files; new circuits store air).
 
 use std::collections::HashMap;
 
@@ -32,6 +34,18 @@ impl Media {
 
     pub fn is_oil(&self, id: ComponentId) -> bool {
         self.of_component(id) == Some(Medium::Hydraulic)
+    }
+
+    /// The medium most of the circuit is in: oil when it has oil and no air, else air. Picks
+    /// the library list to show for a circuit.
+    pub fn main(&self) -> Medium {
+        let oil = self.port.values().any(|m| *m == Medium::Hydraulic);
+        let air = self.port.values().any(|m| *m == Medium::Pneumatic);
+        if oil && !air {
+            Medium::Hydraulic
+        } else {
+            Medium::Pneumatic
+        }
     }
 
     /// The circuit has both air and oil networks.
@@ -125,6 +139,16 @@ impl Document {
                 None => {}
             }
         }
+        // What undecided islands follow.
+        let any_air = votes.values().any(|(air, oil)| *air && !*oil);
+        let any_oil = votes.values().any(|(_, oil)| *oil);
+        let undecided = if any_oil && !any_air {
+            Medium::Hydraulic
+        } else if any_air || any_oil {
+            Medium::Pneumatic
+        } else {
+            self.medium
+        };
         let mut media = Media::default();
         for (k, (p, _, _)) in all.iter().enumerate() {
             let root = find(&mut parent, k);
@@ -134,7 +158,7 @@ impl Document {
             } else if air {
                 Medium::Pneumatic
             } else {
-                self.medium
+                undecided
             };
             if air && oil && !media.conflicts.contains(&p.component) {
                 media.conflicts.push(p.component);
@@ -225,6 +249,36 @@ mod tests {
         assert!(m.is_oil(valve) && m.is_oil(gauge));
         assert_eq!(m.of_component(lamp), None);
         assert!(!m.is_mixed());
+    }
+
+    #[test]
+    fn islands_without_a_supply_follow_the_rest_of_the_circuit() {
+        // Stored as air, but everything decided is oil: a loose valve is oil too.
+        let mut ed = Editor::new(Document::new(Medium::Pneumatic));
+        let unit = add(
+            &mut ed,
+            ComponentKind::PowerUnit {
+                flow_l_min: 10.0,
+                max_bar: 100.0,
+            },
+        );
+        let cyl = add(&mut ed, ComponentKind::cylinder(40.0, 22.0, 200.0, 20.0));
+        wire(&mut ed, unit, 0, cyl, 0);
+        let loose = add(
+            &mut ed,
+            ComponentKind::Valve(ValveSpec::push_button(Ways::W32)),
+        );
+        let m = ed.doc.media();
+        assert!(m.is_oil(loose), "follows the oil circuit");
+        assert_eq!(m.main(), Medium::Hydraulic);
+        // Add an air network: undecided islands are air again.
+        let supply = add(&mut ed, ComponentKind::supply(6.0));
+        let silencer = add(&mut ed, ComponentKind::Silencer);
+        wire(&mut ed, supply, 0, silencer, 0);
+        let m = ed.doc.media();
+        assert!(!m.is_oil(loose));
+        assert_eq!(m.main(), Medium::Pneumatic);
+        assert!(m.is_oil(cyl), "the decided oil network stays oil");
     }
 
     #[test]
