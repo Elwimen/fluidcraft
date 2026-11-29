@@ -13,6 +13,7 @@ fluidcraft-agent.workspace = true
 serde_json.workspace = true
 eframe = { workspace = true, features = ["wayland", "x11"] }
 egui.workspace = true
+solidcraft-ui-kit.workspace = true
 rfd.workspace = true
 
 [lints]

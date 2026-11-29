@@ -133,6 +133,27 @@ pub fn definitions() -> Vec<Value> {
             none.clone(),
         ),
         tool(
+            "set_parameters",
+            "Change some parameters of a component: `values` is merged into its kind (see inspect with detail), e.g. {\"pressure_bar\": 4} for a supply or {\"opening_pct\": 20} for a throttle. While simulating only live settings change (supply pressure, throttle openings, loads, springs, set points); they apply at once and stay in the circuit.",
+            obj(
+                json!({"component": component_ref(), "values": {"type": "object"}}),
+                &["component", "values"],
+            ),
+        ),
+        tool(
+            "pause",
+            "Pause or resume the window's real-time simulation (simulate_run still steps it while paused). The headless simulation only advances with simulate_run.",
+            obj(json!({"paused": {"type": "boolean"}}), &["paused"]),
+        ),
+        tool(
+            "set_valve_position",
+            "Put a directional valve straight into a position while simulating: 1 = box a, 0 = rest or centre, -1 = box b of a 3-position valve.",
+            obj(
+                json!({"component": component_ref(), "position": {"type": "number", "minimum": -1, "maximum": 1}}),
+                &["component", "position"],
+            ),
+        ),
+        tool(
             "simulate_stop",
             "Stop the simulation and return to editing.",
             none,
@@ -199,6 +220,17 @@ pub fn call(session: &mut Session, name: &str, args: &Value) -> Result<Value, St
                 .map(Vec::as_slice),
         ),
         "history_csv" => session.history_csv(),
+        "set_parameters" => session.set_parameters(need(args, "component")?, need(args, "values")?),
+        "set_valve_position" => {
+            session.set_valve_position(need(args, "component")?, number(args, "position")?)
+        }
+        "pause" => {
+            let paused = need(args, "paused")?
+                .as_bool()
+                .ok_or("\"paused\" must be true or false")?;
+            session.read(None)?;
+            Ok(json!({"paused": paused, "note": "headless: time only advances with simulate_run"}))
+        }
         "simulate_stop" => Ok(session.simulate_stop()),
         other => Err(format!("unknown tool {other:?}")),
     }

@@ -81,6 +81,45 @@ fn view_json(v: PartView) -> Option<Value> {
     })
 }
 
+/// The dotted paths of the leaves that differ between `a` and `b` (arrays count as leaves).
+fn changes(a: &Value, b: &Value, path: &str, out: &mut Vec<String>) {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            for k in keys {
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                match (x.get(k), y.get(k)) {
+                    (Some(va), Some(vb)) => changes(va, vb, &p, out),
+                    _ => out.push(p),
+                }
+            }
+        }
+        _ if a != b => out.push(path.to_string()),
+        _ => {}
+    }
+}
+
+/// Merge `patch` into `into`: objects key by key (recursively), anything else replaced.
+fn merge(into: &mut Value, patch: &Value) {
+    match (into, patch) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                match a.get_mut(k) {
+                    Some(slot) => merge(slot, v),
+                    None => {
+                        a.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (slot, v) => *slot = v.clone(),
+    }
+}
+
 impl Session {
     pub fn new() -> Self {
         Self {
@@ -484,6 +523,91 @@ impl Session {
             json!({"time_s": sim.time(), "leak_l_min": sim.leak_l_per_min(),
             "short_circuit": sim.short_circuit(), "states": states}),
         )
+    }
+
+    /// Change some of a component's parameters (`values` merged into its kind, as `library`
+    /// and `inspect` with detail show it). While simulating only live settings may change
+    /// (supply pressure, throttle openings, loads, set points …); they apply at once.
+    pub fn set_parameters(&mut self, component: &Value, values: &Value) -> Result<Value, String> {
+        let id = self.component(component)?;
+        let current = self
+            .doc()
+            .component(id)
+            .map(|c| c.kind.clone())
+            .ok_or_else(|| format!("no component {}", id.0))?;
+        let mut merged = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+        if !values.is_object() {
+            return Err("values must be an object of parameters".into());
+        }
+        merge(&mut merged, values);
+        let kind: ComponentKind =
+            serde_json::from_value(merged).map_err(|e| format!("not valid parameters: {e}"))?;
+        kind.validate().map_err(|e| e.to_string())?;
+        if std::mem::discriminant(&kind) != std::mem::discriminant(&current) {
+            return Err("set_parameters keeps the component's type".into());
+        }
+        if self.sim.is_some() {
+            let before = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+            let after = serde_json::to_value(&kind).map_err(|e| e.to_string())?;
+            let mut changed = Vec::new();
+            changes(&before, &after, "", &mut changed);
+            let live = current.live_fields();
+            let fixed: Vec<&String> = changed
+                .iter()
+                .filter(|p| {
+                    !live
+                        .iter()
+                        .any(|f| *p == f || p.starts_with(&format!("{f}.")))
+                })
+                .collect();
+            if !fixed.is_empty() {
+                return Err(format!(
+                    "{fixed:?} cannot change while simulating (live here: {live:?}); stop the simulation first"
+                ));
+            }
+        }
+        if let Some(sim) = &mut self.sim
+            && !sim.retune(id, &kind)
+        {
+            return Err(
+                "that cannot change while simulating: stop the simulation first \
+                (live: supply pressure, throttle openings, loads, springs, set points …)"
+                    .into(),
+            );
+        }
+        self.editor
+            .execute(Command::SetKind {
+                id,
+                kind: kind.clone(),
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(
+            json!({"component": id.0, "kind": serde_json::to_value(&kind).unwrap_or(Value::Null),
+            "live": self.sim.is_some()}),
+        )
+    }
+
+    /// Put a valve straight into a position: 1 is box a, 0 rest (or centre), -1 box b of a
+    /// three-position valve. Mainly with the window paused.
+    pub fn set_valve_position(
+        &mut self,
+        component: &Value,
+        position: f64,
+    ) -> Result<Value, String> {
+        let id = self.component(component)?;
+        if !position.is_finite() {
+            return Err("position must be a number".into());
+        }
+        let is_valve = self
+            .doc()
+            .component(id)
+            .is_some_and(|c| matches!(c.kind, ComponentKind::Valve(_)));
+        if !is_valve {
+            return Err(format!("component {} is not a directional valve", id.0));
+        }
+        let sim = self.sim_mut()?;
+        sim.set_valve_position(id, position.clamp(-1.0, 1.0));
+        self.read(Some(&[json!(id.0)]))
     }
 
     pub fn history_csv(&self) -> Result<Value, String> {

@@ -87,6 +87,7 @@ pub fn install(ctx: &egui::Context, dark: bool) {
     static LOCALES: [&solidcraft_ui_text::Catalog; 1] = [&ENGLISH];
     solidcraft_ui_text::install(&LOCALES);
     icons::install();
+    crate::glyphs::install();
     ctx.set_fonts(fonts());
     ctx.global_style_mut(|style| {
         if let Some(heading) = style.text_styles.get_mut(&egui::TextStyle::Heading) {
@@ -415,7 +416,21 @@ impl FluidApp {
         let file_open = self.open_menu.as_ref().is_some_and(|m| m.which == "file");
         let out = container
             .show_edge(ui, panel, frame, |ui| {
-                let rect = ui.max_rect();
+                let whole = ui.max_rect();
+                let integrated = self.integrated_titlebar;
+                // As the title bar: empty bar space moves the window (registered first, so the
+                // bar's own buttons take their clicks), caption buttons at the right end.
+                if integrated {
+                    kit::window_chrome::drag_area(ui, whole);
+                }
+                let rect = if integrated {
+                    Rect::from_min_max(
+                        whole.min,
+                        pos2(whole.right() - kit::window_chrome::WIDTH, whole.bottom()),
+                    )
+                } else {
+                    whole
+                };
                 let bar_button = |id, icon, tip, enabled| app_bar::BarButton {
                     id,
                     icon,
@@ -471,6 +486,9 @@ impl FluidApp {
                     handles: BAR_HANDLES,
                 };
                 let out = app_bar::show(ui, &data, rect, rect);
+                if integrated && let Some(window) = kit::window_chrome::caption_buttons(ui, whole) {
+                    window.send(ui.ctx());
+                }
                 // The document's name, centred in the bar's free middle.
                 ui.painter().text(
                     rect.center(),

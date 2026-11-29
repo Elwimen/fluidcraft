@@ -22,6 +22,14 @@ impl FluidApp {
                 self.stop_simulation();
                 Ok(json!({"stopped": was}))
             }
+            "pause" => match (&mut self.sim, args.get("paused").and_then(Value::as_bool)) {
+                (Some(s), Some(paused)) => {
+                    s.paused = paused;
+                    Ok(json!({"paused": paused}))
+                }
+                (None, _) => Err("no simulation: call simulate_start".into()),
+                (_, None) => Err("\"paused\" must be true or false".into()),
+            },
             _ => {
                 let loads = matches!(tool, "new_circuit" | "load_example" | "open_circuit");
                 let (result, name) = self.with_session(|s| tools::call(s, tool, args));
@@ -61,6 +69,11 @@ impl FluidApp {
     /// Allow agent control for this run only (a start-up flag); the saved setting is unchanged.
     pub fn allow_agent_control_for_this_run(&mut self) {
         self.agent_control_this_run = true;
+    }
+
+    /// The app bar is the window's title bar: the host has dropped the OS decorations.
+    pub fn set_integrated_titlebar(&mut self, integrated: bool) {
+        self.integrated_titlebar = integrated;
     }
 
     /// The host can let agents control this window (desktop only).
@@ -128,6 +141,10 @@ mod tests {
         let out = call(&mut app, "simulate_run", json!({"seconds": 3.0}));
         assert_eq!(out["states"]["A1"]["position"], 1.0, "{out}");
         assert!(app.sim.is_some(), "the window's simulation goes on");
+        call(&mut app, "pause", json!({"paused": true}));
+        assert!(app.sim.as_ref().is_some_and(|s| s.paused));
+        call(&mut app, "pause", json!({"paused": false}));
+        assert!(app.sim.as_ref().is_some_and(|s| !s.paused));
         call(&mut app, "simulate_stop", json!({}));
         assert!(
             app.sim.is_none() && app.last_history.is_some(),

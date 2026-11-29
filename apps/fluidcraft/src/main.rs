@@ -120,6 +120,11 @@ impl eframe::App for App {
         }
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // A window move or resize hands the press to the OS; X11 never returns the release.
+        solidcraft_ui_kit::window_chrome::release_press_taken_by_os(ctx, raw);
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(PREFS_KEY, self.fluid.preferences());
     }
@@ -154,7 +159,9 @@ fn main() -> eframe::Result {
             .with_title("FluidCraft")
             .with_app_id("fluidcraft")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 400.0]),
+            .with_min_inner_size([640.0, 400.0])
+            // The app bar is the title bar: drag, double-click, caption buttons, edge resize.
+            .with_decorations(false),
         ..Default::default()
     };
     // `--allow-agents` turns agent control on (as Settings does); anything else is a circuit.
@@ -170,6 +177,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let mut fluid = FluidApp::new();
             fluid.set_agent_control_available(true);
+            fluid.set_integrated_titlebar(true);
             if allow_agents {
                 fluid.allow_agent_control_for_this_run();
             }

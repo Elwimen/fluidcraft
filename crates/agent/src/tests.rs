@@ -290,3 +290,73 @@ fn read_keeps_parts_that_share_a_label_apart() {
     assert_eq!(k1.len(), 3, "coil and two contacts: {states:?}");
     assert!(states.values().any(|v| v["energized"] == true));
 }
+
+#[test]
+fn parameters_change_while_editing_and_live_settings_while_simulating() {
+    let mut s = Session::new();
+    call(
+        &mut s,
+        "load_example",
+        json!({"name": "Single-acting cylinder"}),
+    );
+    let out = call(
+        &mut s,
+        "set_parameters",
+        json!({"component": "P1", "values": {"pressure_bar": 4.0}}),
+    );
+    assert_eq!(out["kind"]["pressure_bar"], 4.0);
+    call(&mut s, "simulate_start", json!({}));
+    // Live: supply pressure.
+    call(
+        &mut s,
+        "set_parameters",
+        json!({"component": "P1", "values": {"pressure_bar": 2.0}}),
+    );
+    // Not live: a cylinder's bore.
+    assert!(
+        tools::call(
+            &mut s,
+            "set_parameters",
+            &json!({"component": "A1", "values": {"bore_mm": 50.0}})
+        )
+        .is_err()
+    );
+    for bad in [
+        json!({"component": "P1", "values": {"pressure_bar": -3}}),
+        json!({"component": "P1", "values": {"type": "Tank"}}),
+        json!({"component": "P1", "values": 5}),
+    ] {
+        assert!(
+            tools::call(&mut s, "set_parameters", &bad).is_err(),
+            "{bad}"
+        );
+    }
+    let out = call(
+        &mut s,
+        "set_valve_position",
+        json!({"component": "V1", "position": 1.0}),
+    );
+    assert_eq!(out["states"]["V1"]["valve_position"], 1.0, "{out}");
+    // Physics resumes: nothing holds the pushbutton, so its spring returns the valve.
+    let out = call(&mut s, "simulate_run", json!({"seconds": 0.5}));
+    assert_eq!(out["states"]["V1"]["valve_position"], 0.0, "{out}");
+    assert!(
+        tools::call(
+            &mut s,
+            "set_valve_position",
+            &json!({"component": "A1", "position": 1.0})
+        )
+        .is_err()
+    );
+    call(&mut s, "simulate_stop", json!({}));
+    let circuit = call(&mut s, "inspect", json!({"detail": true}));
+    let supply = circuit["components"]
+        .as_array()
+        .and_then(|c| c.iter().find(|c| c["label"] == "P1"))
+        .map(|c| c["kind"]["pressure_bar"].clone());
+    assert_eq!(
+        supply,
+        Some(json!(2.0)),
+        "the live change stays in the circuit"
+    );
+}

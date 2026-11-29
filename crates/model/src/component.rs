@@ -639,6 +639,52 @@ impl ComponentKind {
         )
     }
 
+    /// The parameters that may change while the circuit is simulating (as the live settings
+    /// panel offers them), by their names in the file format; `options.force_n` names a field
+    /// inside `options`. Everything else needs the simulation stopped.
+    pub fn live_fields(&self) -> &'static [&'static str] {
+        match self {
+            ComponentKind::AirSupply { .. } => &["pressure_bar", "flow_l_min"],
+            ComponentKind::Valve(_) => &["flow_l_min", "pilot_bar", "exhausts"],
+            ComponentKind::SingleActingCylinder { .. } => &[
+                "load_kg",
+                "spring_n",
+                "options.force_n",
+                "options.cushion_pct",
+            ],
+            ComponentKind::DoubleActingCylinder { .. } => {
+                &["load_kg", "options.force_n", "options.cushion_pct"]
+            }
+            ComponentKind::PressureRegulator { .. }
+            | ComponentKind::PressureReliefValve { .. }
+            | ComponentKind::PressureControlValve { .. }
+            | ComponentKind::CounterbalanceValve { .. }
+            | ComponentKind::PilotRelief { .. } => &["set_bar"],
+            ComponentKind::DoubleFlowControl { .. } => &["opening_12_pct", "opening_21_pct"],
+            ComponentKind::Throttle { .. }
+            | ComponentKind::OneWayFlowControl { .. }
+            | ComponentKind::TimeDelayValve { .. } => &["opening_pct"],
+            ComponentKind::VacuumGenerator { .. } => &["max_vacuum_bar"],
+            ComponentKind::PowerUnit { .. } => &["flow_l_min", "max_bar"],
+            ComponentKind::HydraulicPump { .. } => {
+                &["flow_l_min", "displacement_pct", "compensator_bar"]
+            }
+            ComponentKind::FlowControlValve { .. } => &["flow_l_min"],
+            ComponentKind::ProportionalValve { .. } => &["command_pct", "flow_l_min"],
+            ComponentKind::ProportionalRegulator { .. } => &["command_v"],
+            ComponentKind::PneumaticCounter { .. } => &["preset"],
+            ComponentKind::TwoHandBlock { .. } => &["window_s"],
+            ComponentKind::SuctionCup { .. } | ComponentKind::FluidicMuscle { .. } => &["load_kg"],
+            ComponentKind::VacuumSwitch { .. } | ComponentKind::PressureSwitch { .. } => {
+                &["threshold_bar"]
+            }
+            ComponentKind::PilotedCheckValve { .. } => &["pilot_bar"],
+            ComponentKind::AirMotor { .. } => &["load_nm"],
+            ComponentKind::RelayCoil { .. } => &["on_delay_s", "off_delay_s"],
+            _ => &[],
+        }
+    }
+
     /// Joins an air network to an oil network.
     pub fn is_converter(&self) -> bool {
         self.port_medium(0).is_some()
@@ -2079,6 +2125,24 @@ mod tests {
         assert_eq!(f[5], Point::new(-1.0, 0.0), "14 faces left");
         let c = ComponentKind::double_acting(100.0);
         assert_eq!(c.ports()[0].facing(), Point::new(0.0, 1.0), "A faces down");
+    }
+
+    #[test]
+    fn live_fields_name_real_parameters() {
+        let all = ComponentKind::library()
+            .into_iter()
+            .chain(ComponentKind::hydraulic_library())
+            .chain(ComponentKind::air_over_oil_library());
+        for entry in all {
+            let json = serde_json::to_value(&entry.kind).unwrap_or_default();
+            for field in entry.kind.live_fields() {
+                let mut at = &json;
+                for part in field.split('.') {
+                    at = at.get(part).unwrap_or(&serde_json::Value::Null);
+                }
+                assert!(!at.is_null(), "{}: no {field}", entry.name);
+            }
+        }
     }
 
     #[test]

@@ -1076,6 +1076,7 @@ dependencies = [
  "fluidcraft-ui-egui",
  "rfd",
  "serde_json",
+ "solidcraft-ui-kit",
 ]
 
 [[package]]

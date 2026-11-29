@@ -16,6 +16,7 @@ mod canvas;
 mod chrome;
 mod diagram;
 mod edit;
+mod glyphs;
 pub use fluidcraft_model::examples;
 mod icons;
 mod panels;
@@ -141,6 +142,8 @@ pub struct FluidApp {
     pub(crate) agent_control_listening: bool,
     /// Allowed by a start-up flag, for this run only (not saved).
     pub(crate) agent_control_this_run: bool,
+    /// The app bar is the window's title bar (no OS decorations; desktop).
+    pub(crate) integrated_titlebar: bool,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
     pending_copy: Option<String>,
 }
@@ -192,6 +195,7 @@ impl FluidApp {
             agent_control_available: false,
             agent_control_listening: false,
             agent_control_this_run: false,
+            integrated_titlebar: false,
             pending_copy: None,
         }
     }
@@ -500,6 +504,10 @@ impl FluidApp {
         }
         if let Some(a) = self.menus(&ctx) {
             action = Some(a);
+        }
+        if self.integrated_titlebar {
+            // Without OS decorations the window's edges resize it.
+            solidcraft_ui_kit::window_chrome::resize_zones(ui);
         }
         if action.is_none() {
             action = self.pending_action.take();
