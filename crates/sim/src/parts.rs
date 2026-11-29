@@ -7,7 +7,7 @@ use fluidcraft_model::{Actuator, ComponentKind, Exhaust, PortRole, ValveSpec};
 use crate::pneumatic::{
     Accumulator, AirOilTank, C_CUP_OPEN, C_EJECTOR_SUPPLY, C_LOGIC_OUT, C_MOTOR_LEAK, C_QUICK_IN,
     Counter, Cup, Ejector, FlowControl, Motor, Muscle, Output, PilotedCheck, Proportional, Pump,
-    QuickExhaust, Regulator, Relief, Signal, Stepper, Tuning, TwoHand,
+    QuickExhaust, Regulator, Relief, Sequencer, Signal, Stepper, Tuning, TwoHand,
 };
 use crate::{ATM, Edge, Node, P_ATM, PartView};
 use fluidcraft_model::valve::DEFAULT_FLOW_L_MIN;
@@ -33,6 +33,8 @@ const LOGIC_DEADBAND: f64 = 500.0;
 const V_REST: f64 = 1.0e-4;
 /// A roller is operated while the rod is within this distance of its mark, m.
 const MARK_WINDOW: f64 = 1.0e-3;
+/// Volume of the passages from a drive's mounted valve to its chambers, m³.
+const DRIVE_PASSAGE: f64 = 2.0e-6;
 
 /// Label interners shared while the network is built.
 #[derive(Default)]
@@ -128,6 +130,11 @@ pub(crate) enum Part {
     AirOilTank(AirOilTank),
     Stepper(Stepper),
     Counter(Counter),
+    Sequencer(Sequencer),
+    /// Two-piston cylinder: two cylinders on one rod, kept together.
+    Tandem(Box<(Cylinder, Cylinder)>),
+    /// A drive with its own valve: the valve feeds the cylinder's chambers.
+    Drive(Box<(Valve, Cylinder)>),
     Proportional(Proportional),
 }
 
@@ -221,10 +228,11 @@ struct Passage {
 }
 
 pub(crate) struct Logic {
-    /// `true`: shuttle valve (OR, higher input wins); `false`: two-pressure valve (AND).
+    /// `true`: shuttle valves (OR, the highest input wins); `false`: two-pressure valves
+    /// (AND, the lowest input reaches the outlet).
     or: bool,
-    inputs: [usize; 2],
-    edges: [usize; 2],
+    inputs: Vec<usize>,
+    edges: Vec<usize>,
     open: usize,
 }
 
@@ -410,10 +418,11 @@ impl Part {
         if labels.oil {
             match &mut part {
                 Part::Cylinder(c) => c.use_oil(),
-                Part::Multi(pair) => {
+                Part::Multi(pair) | Part::Tandem(pair) => {
                     pair.0.use_oil();
                     pair.1.use_oil();
                 }
+                Part::Drive(pair) => pair.1.use_oil(),
                 _ => {}
             }
         }
@@ -1012,10 +1021,107 @@ impl Part {
                 let e2 = push(edges, Edge::new(i2, out, 0.0));
                 Part::Logic(Logic {
                     or: matches!(kind, ComponentKind::ShuttleValve),
-                    inputs: [i1, i2],
-                    edges: [e1, e2],
+                    inputs: vec![i1, i2],
+                    edges: vec![e1, e2],
                     open: 0,
                 })
+            }
+            ComponentKind::LogicGroup { and } => {
+                let out = port(ports, 3);
+                let inputs: Vec<usize> = (0..3).map(|i| port(ports, i)).collect();
+                let edges_in = inputs
+                    .iter()
+                    .map(|i| push(edges, Edge::new(*i, out, 0.0)))
+                    .collect();
+                Part::Logic(Logic {
+                    or: !and,
+                    inputs,
+                    edges: edges_in,
+                    open: 0,
+                })
+            }
+            ComponentKind::StepSequencer { steps } => {
+                let n = usize::from(fluidcraft_model::component::sequencer_steps(*steps));
+                let supply = port(ports, 0);
+                let mut outs = Vec::with_capacity(n);
+                let mut acks = Vec::with_capacity(n);
+                for i in 0..n {
+                    outs.push(output(supply, port(ports, 3 + 2 * i), edges));
+                    acks.push(Signal::new(port(ports, 4 + 2 * i)));
+                }
+                Part::Sequencer(Sequencer {
+                    start: Signal::new(port(ports, 1)),
+                    reset: Signal::new(port(ports, 2)),
+                    acks,
+                    outs,
+                    step: 0,
+                })
+            }
+            ComponentKind::Drain { .. } => Part::Static,
+            ComponentKind::TandemCylinder {
+                bore_mm,
+                rod_mm,
+                stroke_mm,
+                load_kg,
+                marks: m,
+                options,
+            } => {
+                let marks: Vec<(usize, f64)> = m
+                    .iter()
+                    .map(|m| (labels.marks.id(&m.label), m.position_mm / 1000.0))
+                    .collect();
+                // The rear piston's rod passes into the front chamber: both have a rod side.
+                // Each piston carries half the load and half the outside force.
+                let half = CylinderOptions {
+                    force_n: options.force_n / 2.0,
+                    ..options.clone()
+                };
+                let spec = |marks| {
+                    let mut s = cylinder_spec(*bore_mm, *rod_mm, *stroke_mm, load_kg / 2.0, &half);
+                    s.marks = marks;
+                    s
+                };
+                let rear = Cylinder::build(
+                    spec(marks),
+                    Some(port(ports, 0)),
+                    Some(port(ports, 1)),
+                    nodes,
+                    edges,
+                );
+                let front = Cylinder::build(
+                    spec(Vec::new()),
+                    Some(port(ports, 2)),
+                    Some(port(ports, 3)),
+                    nodes,
+                    edges,
+                );
+                Part::Tandem(Box::new((rear, front)))
+            }
+            ComponentKind::ValveDrive {
+                bore_mm,
+                stroke_mm,
+                load_kg,
+                marks: m,
+                valve,
+            } => {
+                // Valve ports 2 and 4 are passages inside the drive.
+                let inner = |nodes: &mut Vec<Node>| {
+                    nodes.push(Node::volume(DRIVE_PASSAGE));
+                    nodes.len() - 1
+                };
+                let (p2, p4) = (inner(nodes), inner(nodes));
+                let mut valve_ports = vec![port(ports, 0), p2, port(ports, 1), p4, port(ports, 2)];
+                valve_ports.extend(ports.iter().skip(3).copied());
+                let v = Valve::build(valve, &valve_ports, edges, labels);
+                let mut spec =
+                    CylinderSpec::new(bore_mm / 1000.0, 0.0, stroke_mm / 1000.0, *load_kg);
+                spec.rodless = true;
+                spec.marks = m
+                    .iter()
+                    .map(|m| (labels.marks.id(&m.label), m.position_mm / 1000.0))
+                    .collect();
+                let c = Cylinder::build(spec, Some(p4), Some(p2), nodes, edges);
+                Part::Drive(Box::new((v, c)))
             }
             ComponentKind::PressureGauge => Part::Gauge {
                 node: port(ports, 0),
@@ -1129,6 +1235,22 @@ impl Part {
             }
             (Part::Regulator(r), ComponentKind::ProportionalRegulator { command_v }) => {
                 r.set = command_v.clamp(0.0, 10.0) * 1.0e5;
+                true
+            }
+            (
+                Part::Tandem(pair),
+                ComponentKind::TandemCylinder {
+                    load_kg, options, ..
+                },
+            ) => {
+                for c in [&mut pair.0, &mut pair.1] {
+                    c.mass = c.piston_mass + load_kg.max(0.0) / 2.0;
+                    c.force_n = options.force_n / 2.0;
+                }
+                true
+            }
+            (Part::Drive(pair), ComponentKind::ValveDrive { load_kg, .. }) => {
+                pair.1.mass = pair.1.piston_mass + load_kg.max(0.0);
                 true
             }
             (Part::Counter(c), ComponentKind::PneumaticCounter { preset }) => {
@@ -1245,6 +1367,10 @@ impl Part {
     }
 
     pub fn force_valve_position(&mut self, position: f64) {
+        if let Part::Drive(pair) = self {
+            pair.0.force_position(position);
+            return;
+        }
         if let Part::Valve(v) | Part::Delay { valve: v, .. } = self {
             v.force_position(position);
         }
@@ -1262,6 +1388,7 @@ impl Part {
     pub fn manual_sides(&self) -> (bool, bool) {
         match self {
             Part::Valve(v) => (v.left.manual, v.right.manual),
+            Part::Drive(pair) => (pair.0.left.manual, pair.0.right.manual),
             Part::Cup(_) | Part::ShutOff { .. } => (true, false),
             _ => (false, false),
         }
@@ -1270,6 +1397,7 @@ impl Part {
     pub fn set_pressed(&mut self, left: bool, pressed: bool) {
         match self {
             Part::Valve(v) => v.set_pressed(left, pressed),
+            Part::Drive(pair) => pair.0.set_pressed(left, pressed),
             Part::Cup(c) => c.set_pressed(pressed),
             Part::ShutOff {
                 open, pressed: was, ..
@@ -1339,6 +1467,18 @@ impl Part {
                 count: c.count,
                 preset: c.preset,
             },
+            Part::Sequencer(s) => PartView::Count {
+                count: u32::try_from(s.step).unwrap_or(0),
+                preset: u32::try_from(s.outs.len()).unwrap_or(0),
+            },
+            Part::Tandem(pair) => PartView::Cylinder {
+                position: pair.0.x / pair.0.stroke.max(1e-6),
+                speed: pair.0.v,
+            },
+            Part::Drive(pair) => PartView::Cylinder {
+                position: pair.1.x / pair.1.stroke.max(1e-6),
+                speed: pair.1.v,
+            },
             Part::Proportional(p) => PartView::Valve {
                 spool: p.spool,
                 three_position: true,
@@ -1358,7 +1498,13 @@ impl Part {
 
     /// Set the marks this cylinder's rod is at.
     pub fn mark_activity(&self, active: &mut [bool]) {
-        if let Part::Cylinder(c) = self {
+        let cylinder = match self {
+            Part::Cylinder(c) => Some(c),
+            Part::Tandem(pair) => Some(&pair.0),
+            Part::Drive(pair) => Some(&pair.1),
+            _ => None,
+        };
+        if let Some(c) = cylinder {
             for (id, at) in &c.marks {
                 if (c.x - at).abs() <= MARK_WINDOW
                     && let Some(a) = active.get_mut(*id)
@@ -1373,6 +1519,15 @@ impl Part {
         let gauge = |n: usize| nodes.get(n).map_or(0.0, |n| n.p - P_ATM);
         match self {
             Part::Valve(v) | Part::Delay { valve: v, .. } => v.update(dt, &gauge, sig, edges),
+            Part::Drive(pair) => {
+                pair.0.update(dt, &gauge, sig, edges);
+                pair.1.update_edges(edges);
+            }
+            Part::Tandem(pair) => {
+                pair.0.update_edges(edges);
+                pair.1.update_edges(edges);
+            }
+            Part::Sequencer(s) => s.update(nodes, edges),
             Part::Logic(l) => l.update(&gauge, edges),
             Part::Cylinder(c) => c.update_edges(edges),
             Part::Regulator(r) => r.update(nodes, edges),
@@ -1423,6 +1578,19 @@ impl Part {
                 pair.0.update(dt, nodes);
                 pair.1.update(dt, nodes);
             }
+            Part::Tandem(pair) => {
+                // Each piston moves under its own forces, then the rod makes them share one
+                // motion: with equal masses that is the motion of one body under both.
+                pair.0.update(dt, nodes);
+                pair.1.update(dt, nodes);
+                let (a, b) = (&mut pair.0, &mut pair.1);
+                let (x, v) = ((a.x + b.x) / 2.0, (a.v + b.v) / 2.0);
+                a.x = x;
+                b.x = x;
+                a.v = v;
+                b.v = v;
+            }
+            Part::Drive(pair) => pair.1.update(dt, nodes),
             Part::Muscle(m) => m.update(dt, nodes),
             Part::Ejector(e) => e.update(nodes, edges),
             Part::Pump(p) | Part::PowerUnit(p, _) => p.update(dt, nodes),
@@ -1617,13 +1785,19 @@ impl Valve {
 
 impl Logic {
     fn update(&mut self, gauge: &dyn Fn(usize) -> f64, edges: &mut [Edge]) {
-        let (p0, p1) = (gauge(self.inputs[0]), gauge(self.inputs[1]));
         // OR: the higher input pushes the ball over and blocks the other side.
         // AND: the higher input is blocked, so the lower one reaches the outlet.
-        if p0 > p1 + LOGIC_DEADBAND {
-            self.open = if self.or { 0 } else { 1 };
-        } else if p1 > p0 + LOGIC_DEADBAND {
-            self.open = if self.or { 1 } else { 0 };
+        // Switch only when another input beats the open one by the dead band.
+        let score = |i: usize| {
+            let p = self.inputs.get(i).map_or(0.0, |n| gauge(*n));
+            if self.or { p } else { -p }
+        };
+        let current = score(self.open);
+        if let Some(best) = (0..self.inputs.len())
+            .filter(|i| score(*i) > current + LOGIC_DEADBAND)
+            .max_by(|a, b| score(*a).total_cmp(&score(*b)))
+        {
+            self.open = best;
         }
         for (i, e) in self.edges.iter().enumerate() {
             if let Some(edge) = edges.get_mut(*e) {

@@ -864,6 +864,16 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
         ComponentKind::PressureSwitch { threshold_bar, .. } => {
             number(ui, "Switching pressure", threshold_bar, 0.05..=16.0, " bar")
         }
+        ComponentKind::TandemCylinder {
+            load_kg, options, ..
+        } => {
+            let mut c = number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            c |= live_options(ui, options);
+            c
+        }
+        ComponentKind::ValveDrive { load_kg, .. } => {
+            number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg")
+        }
         ComponentKind::RelayCoil {
             on_delay_s,
             off_delay_s,
@@ -885,6 +895,9 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
         | ComponentKind::Conditioner { .. }
         | ComponentKind::Manifold { .. }
         | ComponentKind::StepperModule { .. }
+        | ComponentKind::StepSequencer { .. }
+        | ComponentKind::LogicGroup { .. }
+        | ComponentKind::Drain { .. }
         | ComponentKind::MultiPositionCylinder { .. }
         | ComponentKind::Orifice { .. }
         | ComponentKind::ShutOffValve { .. }
@@ -1042,6 +1055,97 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
                 "A signal at 12 fills a small reservoir through the throttle; the valve \
                  switches at 3 bar. Smaller opening, longer delay.",
             );
+            c
+        }
+        ComponentKind::LogicGroup { and } => {
+            hint(
+                ui,
+                if *and {
+                    "Two two-pressure valves in one: air at 2 only when all three inputs \
+                     carry it (the lowest pressure)."
+                } else {
+                    "Two shuttle valves in one: air at 2 when any input carries it (the \
+                     highest pressure)."
+                },
+            );
+            false
+        }
+        ComponentKind::StepSequencer { steps } => {
+            let c = ui
+                .horizontal(|ui| {
+                    ui.label("Steps");
+                    ui.add(
+                        egui::DragValue::new(steps)
+                            .range(2..=fluidcraft_model::component::MAX_SEQUENCER_STEPS),
+                    )
+                    .changed()
+                })
+                .inner;
+            hint(
+                ui,
+                "A pulse at St starts step 1. Step k feeds Ak from P until Xk acknowledges, \
+                 then the next step takes over; after the last it waits for St. L resets.",
+            );
+            c
+        }
+        ComponentKind::Drain { automatic } => {
+            let c = ui.checkbox(automatic, "Automatic (float)").changed();
+            hint(
+                ui,
+                "Collects condensate at a low point; closed to the air in the simulation.",
+            );
+            c
+        }
+        ComponentKind::TandemCylinder {
+            bore_mm,
+            rod_mm,
+            stroke_mm,
+            load_kg,
+            marks,
+            options,
+        } => {
+            let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
+            let max_rod = (*bore_mm - 1.0).max(1.0);
+            c |= number(ui, "Rod", rod_mm, 1.0..=max_rod, " mm");
+            c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
+            c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            c |= cylinder_options(ui, options, *stroke_mm);
+            hint(
+                ui,
+                "Two pistons on one rod: A1/B1 drive the rear one, A2/B2 the front one. \
+                 Both together push about twice as hard.",
+            );
+            c |= marks_editor(ui, marks, *stroke_mm, cx);
+            c
+        }
+        ComponentKind::ValveDrive {
+            bore_mm,
+            stroke_mm,
+            load_kg,
+            marks,
+            valve,
+        } => {
+            let mut c = number(ui, "Bore", bore_mm, 2.0..=500.0, " mm");
+            c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
+            c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
+            c |= marks_editor(ui, marks, *stroke_mm, cx);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Mounted valve").strong());
+            hint(
+                ui,
+                "Its ports 4 and 2 feed the drive inside; 1, 3 and 5 are outside.",
+            );
+            let mut edited = valve.clone();
+            if valve_editor(ui, &mut edited, cx) {
+                // The mounted valve has five ports: keep it a 5/2 or 5/3.
+                if matches!(
+                    edited.ways,
+                    fluidcraft_model::Ways::W52 | fluidcraft_model::Ways::W53
+                ) {
+                    *valve = edited;
+                    c = true;
+                }
+            }
             c
         }
         ComponentKind::MultiPositionCylinder {

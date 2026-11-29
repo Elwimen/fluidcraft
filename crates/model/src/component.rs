@@ -81,6 +81,18 @@ const fn port(name: &'static str, x: f32, y: f32, role: PortRole) -> PortDef {
 
 pub const MAX_MARKS: usize = 8;
 
+/// Where the mounted valve of a [`ComponentKind::ValveDrive`] sits, from the drive's origin.
+pub const VALVE_DRIVE_VALVE: Point = Point::new(-20.0, 60.0);
+/// Most steps of a step sequencer.
+pub const MAX_SEQUENCER_STEPS: u8 = 8;
+const STEP_OUT: [&str; 8] = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"];
+const STEP_ACK: [&str; 8] = ["X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8"];
+
+/// A step sequencer's step count, kept in range.
+pub fn sequencer_steps(steps: u8) -> u8 {
+    steps.clamp(2, MAX_SEQUENCER_STEPS)
+}
+
 /// A named position on a cylinder's stroke. Roller valves with the same label are operated
 /// while the rod is at this position.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -265,6 +277,45 @@ pub enum ComponentKind {
     /// Pneumatic counter: counts pulses at Z, output A on from `preset`, reset by Y.
     PneumaticCounter {
         preset: u32,
+    },
+    /// Three-input logic group (two logic valves cascaded): OR (shuttle valves, the highest
+    /// input reaches 2) or, with `and`, AND (two-pressure valves, the lowest reaches 2).
+    LogicGroup {
+        #[serde(default)]
+        and: bool,
+    },
+    /// Step sequencer: `steps` steps in one block. A pulse at St starts step 1; step k
+    /// feeds output Ak from P until its acknowledgement Xk arrives, then the next step
+    /// takes over; after the last one it waits for St again. L resets it.
+    StepSequencer {
+        steps: u8,
+    },
+    /// Condensate drain on its own (a water trap at a low point); closed to air.
+    Drain {
+        #[serde(default)]
+        automatic: bool,
+    },
+    /// Two-piston (tandem) cylinder: two pistons on one rod, A1/B1 and A2/B2; with both
+    /// pistons pressurised it pushes about twice as hard as one of the same bore.
+    TandemCylinder {
+        bore_mm: f64,
+        rod_mm: f64,
+        stroke_mm: f64,
+        load_kg: f64,
+        #[serde(default)]
+        marks: Vec<Mark>,
+        #[serde(default)]
+        options: CylinderOptions,
+    },
+    /// Rodless linear drive with a mounted 5-port valve: valve ports 4 and 2 feed the
+    /// drive's chambers inside; outside are 1, 3, 5 and the valve's pilots.
+    ValveDrive {
+        bore_mm: f64,
+        stroke_mm: f64,
+        load_kg: f64,
+        #[serde(default)]
+        marks: Vec<Mark>,
+        valve: ValveSpec,
     },
     /// Proportional 5/3 valve: the spool follows `command_pct` (-100 = b … +100 = a).
     ProportionalValve {
@@ -626,7 +677,12 @@ impl ComponentKind {
             | ComponentKind::TimeDelayValve { .. }
             | ComponentKind::TwoHandBlock { .. }
             | ComponentKind::StepperModule { .. }
-            | ComponentKind::PneumaticCounter { .. } => Some(Pneumatic),
+            | ComponentKind::PneumaticCounter { .. }
+            | ComponentKind::LogicGroup { .. }
+            | ComponentKind::StepSequencer { .. }
+            | ComponentKind::Drain { .. }
+            | ComponentKind::TandemCylinder { .. }
+            | ComponentKind::ValveDrive { .. } => Some(Pneumatic),
             ComponentKind::Conditioner { element } => match element {
                 Conditioning::Filter | Conditioning::Cooler => None,
                 _ => Some(Pneumatic),
@@ -689,6 +745,8 @@ impl ComponentKind {
             ComponentKind::ProportionalValve { .. } => &["command_pct", "flow_l_min"],
             ComponentKind::ProportionalRegulator { .. } => &["command_v"],
             ComponentKind::PneumaticCounter { .. } => &["preset"],
+            ComponentKind::TandemCylinder { .. } => &["load_kg", "options"],
+            ComponentKind::ValveDrive { .. } => &["load_kg"],
             ComponentKind::TwoHandBlock { .. } => &["window_s"],
             ComponentKind::SuctionCup { .. } | ComponentKind::FluidicMuscle { .. } => &["load_kg"],
             ComponentKind::VacuumSwitch { .. } | ComponentKind::PressureSwitch { .. } => {
@@ -1323,6 +1381,54 @@ impl ComponentKind {
                 ComponentKind::PneumaticCounter { preset: 3 },
             ),
             e(
+                "Valve groups",
+                "Step sequencer (4 steps)",
+                ComponentKind::StepSequencer { steps: 4 },
+            ),
+            e(
+                "Valve groups",
+                "3-fold shuttle valve group (OR)",
+                ComponentKind::LogicGroup { and: false },
+            ),
+            e(
+                "Valve groups",
+                "3-fold two-pressure group (AND)",
+                ComponentKind::LogicGroup { and: true },
+            ),
+            e(
+                "Supply",
+                "Condensate drain, manual",
+                ComponentKind::Drain { automatic: false },
+            ),
+            e(
+                "Supply",
+                "Condensate drain, automatic",
+                ComponentKind::Drain { automatic: true },
+            ),
+            e(
+                "Actuators",
+                "Two-piston cylinder (tandem)",
+                ComponentKind::TandemCylinder {
+                    bore_mm: 32.0,
+                    rod_mm: 12.0,
+                    stroke_mm: 100.0,
+                    load_kg: 1.0,
+                    marks: Vec::new(),
+                    options: CylinderOptions::default(),
+                },
+            ),
+            e(
+                "Actuators",
+                "Rodless drive with mounted valve",
+                ComponentKind::ValveDrive {
+                    bore_mm: 25.0,
+                    stroke_mm: 200.0,
+                    load_kg: 1.0,
+                    marks: Vec::new(),
+                    valve: ValveSpec::solenoid(Ways::W52, "Y1"),
+                },
+            ),
+            e(
                 "Proportional",
                 "Proportional 5/3-way valve",
                 ComponentKind::ProportionalValve {
@@ -1515,6 +1621,13 @@ impl ComponentKind {
             ComponentKind::TwoHandBlock { .. } => "Two-hand control block",
             ComponentKind::StepperModule { .. } => "Stepper module",
             ComponentKind::PneumaticCounter { .. } => "Pneumatic counter",
+            ComponentKind::LogicGroup { and: false } => "3-fold shuttle valve group",
+            ComponentKind::LogicGroup { and: true } => "3-fold two-pressure group",
+            ComponentKind::StepSequencer { .. } => "Step sequencer",
+            ComponentKind::Drain { automatic: false } => "Condensate drain",
+            ComponentKind::Drain { automatic: true } => "Automatic condensate drain",
+            ComponentKind::TandemCylinder { .. } => "Two-piston cylinder",
+            ComponentKind::ValveDrive { .. } => "Rodless drive with valve",
             ComponentKind::ProportionalValve { .. } => "Proportional 5/3-way valve",
             ComponentKind::ProportionalRegulator { .. } => "Proportional pressure regulator",
             ComponentKind::FluidicMuscle { .. } => "Fluidic muscle",
@@ -1599,10 +1712,14 @@ impl ComponentKind {
             | ComponentKind::TwoHandBlock { .. }
             | ComponentKind::StepperModule { .. }
             | ComponentKind::PneumaticCounter { .. }
+            | ComponentKind::LogicGroup { .. }
+            | ComponentKind::StepSequencer { .. }
             | ComponentKind::ProportionalValve { .. }
             | ComponentKind::ProportionalRegulator { .. }
             | ComponentKind::ShuttleValve
             | ComponentKind::TwoPressureValve => "V",
+            ComponentKind::TandemCylinder { .. } | ComponentKind::ValveDrive { .. } => "A",
+            ComponentKind::Drain { .. } => "",
             ComponentKind::MultiPositionCylinder { .. }
             | ComponentKind::FluidicMuscle { .. }
             | ComponentKind::SuctionCup { .. } => "A",
@@ -1665,6 +1782,12 @@ impl ComponentKind {
             }
             | ComponentKind::DoubleActingCylinder {
                 stroke_mm, marks, ..
+            }
+            | ComponentKind::TandemCylinder {
+                stroke_mm, marks, ..
+            }
+            | ComponentKind::ValveDrive {
+                stroke_mm, marks, ..
             } => Some((*stroke_mm, marks)),
             _ => None,
         }
@@ -1683,6 +1806,53 @@ impl ComponentKind {
                     vec![port("A", -30.0, 20.0, Working)]
                 }
             }
+            ComponentKind::LogicGroup { .. } => vec![
+                port("1", -40.0, 20.0, Pilot),
+                port("1", 0.0, 20.0, Pilot),
+                port("1", 40.0, 20.0, Pilot),
+                port("2", 0.0, -20.0, Working),
+            ],
+            ComponentKind::StepSequencer { steps } => {
+                let n = usize::from(sequencer_steps(*steps));
+                let mut v = vec![
+                    port("P", -60.0, 20.0, Supply),
+                    port("St", -80.0, 0.0, Pilot),
+                    port("L", -80.0, 10.0, Pilot),
+                ];
+                for i in 0..n {
+                    let x = -40.0 + 30.0 * i as f32;
+                    v.push(port(
+                        STEP_OUT.get(i).copied().unwrap_or(""),
+                        x,
+                        -20.0,
+                        Working,
+                    ));
+                    v.push(port(
+                        STEP_ACK.get(i).copied().unwrap_or(""),
+                        x + 10.0,
+                        20.0,
+                        Pilot,
+                    ));
+                }
+                v
+            }
+            ComponentKind::Drain { .. } => vec![port("1", 0.0, -10.0, Working)],
+            ComponentKind::TandemCylinder { .. } => vec![
+                port("A1", -50.0, 20.0, Working),
+                port("B1", -10.0, 20.0, Working),
+                port("A2", 10.0, 20.0, Working),
+                port("B2", 50.0, 20.0, Working),
+            ],
+            ComponentKind::ValveDrive { valve, .. } => valve
+                .ports()
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| *i != 1 && *i != 3)
+                .map(|(_, p)| PortDef {
+                    offset: p.offset.add(VALVE_DRIVE_VALVE),
+                    ..p
+                })
+                .collect(),
             ComponentKind::MultiPositionCylinder { .. } => vec![
                 port("A1", -50.0, 20.0, Working),
                 port("B1", -10.0, 20.0, Working),
@@ -1998,6 +2168,44 @@ impl ComponentKind {
             ComponentKind::StepperModule { .. } => Ok(()),
             ComponentKind::PneumaticCounter { preset } => {
                 range("preset", f64::from(*preset), 1.0, 9999.0)
+            }
+            ComponentKind::LogicGroup { .. } | ComponentKind::Drain { .. } => Ok(()),
+            ComponentKind::StepSequencer { steps } => range(
+                "steps",
+                f64::from(*steps),
+                2.0,
+                f64::from(MAX_SEQUENCER_STEPS),
+            ),
+            ComponentKind::TandemCylinder {
+                bore_mm,
+                rod_mm,
+                stroke_mm,
+                load_kg,
+                marks,
+                options,
+            } => {
+                cylinder(*bore_mm, *rod_mm, *stroke_mm, *load_kg)?;
+                options.validate(*stroke_mm)?;
+                validate_marks(marks, *stroke_mm)
+            }
+            ComponentKind::ValveDrive {
+                bore_mm,
+                stroke_mm,
+                load_kg,
+                marks,
+                valve,
+            } => {
+                cylinder(*bore_mm, 1.0, *stroke_mm, *load_kg)?;
+                validate_marks(marks, *stroke_mm)?;
+                valve.validate()?;
+                if matches!(valve.ways, Ways::W52 | Ways::W53) {
+                    Ok(())
+                } else {
+                    Err(ModelError::InvalidValue {
+                        field: "valve",
+                        reason: "the mounted valve is a 5/2 or 5/3-way valve".into(),
+                    })
+                }
             }
             ComponentKind::ProportionalValve {
                 command_pct,

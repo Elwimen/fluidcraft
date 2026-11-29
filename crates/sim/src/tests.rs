@@ -1842,3 +1842,159 @@ fn proximity_sensor_switches_at_its_mark() {
     time_until(&mut sim, 3.0, |s| position(s, c) <= 0.0);
     assert!(!energized(&sim, lamp));
 }
+
+/// Three push-button 3/2 valves feeding a three-input logic group, a gauge on its output.
+fn logic_group_bench(and: bool) -> (Simulation, [ComponentId; 3], ComponentId) {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let group = b.add(ComponentKind::LogicGroup { and });
+    let meter = b.add(ComponentKind::PressureGauge);
+    let mut valves = [ComponentId(0); 3];
+    for (i, v) in valves.iter_mut().enumerate() {
+        *v = b.valve(ValveSpec::push_button(Ways::W32));
+        b.connect(s, 0, *v, 0);
+        b.connect(*v, 1, group, i);
+    }
+    b.connect(group, 3, meter, 0);
+    (b.sim(), valves, meter)
+}
+
+#[test]
+fn three_fold_or_group_passes_any_input() {
+    let (mut sim, valves, meter) = logic_group_bench(false);
+    run(&mut sim, 0.2);
+    assert!(gauge(&sim, meter) < 0.5);
+    sim.set_pressed(valves[2], true, true);
+    run(&mut sim, 0.5);
+    assert!(gauge(&sim, meter) > 5.0, "input 3 alone is enough");
+}
+
+#[test]
+fn three_fold_and_group_needs_all_inputs() {
+    let (mut sim, valves, meter) = logic_group_bench(true);
+    sim.set_pressed(valves[0], true, true);
+    sim.set_pressed(valves[1], true, true);
+    run(&mut sim, 0.5);
+    assert!(gauge(&sim, meter) < 0.5, "two of three are not enough");
+    sim.set_pressed(valves[2], true, true);
+    run(&mut sim, 0.5);
+    assert!(gauge(&sim, meter) > 5.0);
+}
+
+#[test]
+fn step_sequencer_runs_its_steps_on_acknowledgements() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let seq = b.add(ComponentKind::StepSequencer { steps: 2 });
+    let start = b.valve(ValveSpec::push_button(Ways::W32));
+    let ack1 = b.valve(ValveSpec::push_button(Ways::W32));
+    let ack2 = b.valve(ValveSpec::push_button(Ways::W32));
+    let (g1, g2) = (
+        b.add(ComponentKind::PressureGauge),
+        b.add(ComponentKind::PressureGauge),
+    );
+    b.connect(s, 0, seq, 0);
+    for v in [start, ack1, ack2] {
+        b.connect(s, 0, v, 0);
+    }
+    // Ports: P, St, L, A1, X1, A2, X2.
+    b.connect(start, 1, seq, 1);
+    b.connect(seq, 3, g1, 0);
+    b.connect(ack1, 1, seq, 4);
+    b.connect(seq, 5, g2, 0);
+    b.connect(ack2, 1, seq, 6);
+    let mut sim = b.sim();
+    let step = |sim: &Simulation| match sim.view(seq) {
+        PartView::Count { count, .. } => count,
+        _ => u32::MAX,
+    };
+    run(&mut sim, 0.2);
+    assert_eq!(step(&sim), 0, "waits for a start");
+    let pulse = |sim: &mut Simulation, v| {
+        sim.set_pressed(v, true, true);
+        run(sim, 0.3);
+        sim.set_pressed(v, true, false);
+        run(sim, 0.3);
+    };
+    pulse(&mut sim, start);
+    assert_eq!(step(&sim), 1);
+    assert!(gauge(&sim, g1) > 4.0 && gauge(&sim, g2) < 0.5, "A1 on");
+    pulse(&mut sim, ack1);
+    assert_eq!(step(&sim), 2);
+    assert!(
+        gauge(&sim, g1) < 0.5 && gauge(&sim, g2) > 4.0,
+        "A2 on, A1 vented"
+    );
+    pulse(&mut sim, ack2);
+    assert_eq!(step(&sim), 0, "done, waiting again");
+    assert!(gauge(&sim, g2) < 0.5);
+}
+
+/// Does a two-piston cylinder extend against a 550 N force, with one or both pistons fed?
+/// One 32 mm piston manages about 480 N at 6 bar, two about twice that.
+fn tandem_lifts(both: bool) -> bool {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let v = b.valve(ValveSpec::push_button(Ways::W52));
+    let c = b.add(ComponentKind::TandemCylinder {
+        bore_mm: 32.0,
+        rod_mm: 12.0,
+        stroke_mm: 100.0,
+        load_kg: 1.0,
+        marks: Vec::new(),
+        options: fluidcraft_model::CylinderOptions {
+            force_n: 550.0,
+            ..Default::default()
+        },
+    });
+    // Valve 4 -> A1 (and A2), 2 -> B1 (and B2).
+    b.connect(s, 0, v, 0);
+    b.connect(v, 3, c, 0);
+    b.connect(v, 1, c, 1);
+    if both {
+        b.connect(v, 3, c, 2);
+        b.connect(v, 1, c, 3);
+    }
+    let mut sim = b.sim();
+    run(&mut sim, 0.2);
+    sim.set_pressed(v, true, true);
+    time_until(&mut sim, 3.0, |s| position(s, c) >= 1.0).is_finite()
+}
+
+#[test]
+fn two_piston_cylinder_pushes_about_twice_as_hard() {
+    assert!(!tandem_lifts(false), "one piston stalls against 550 N");
+    assert!(tandem_lifts(true), "both pistons push it out");
+}
+
+#[test]
+fn rodless_drive_follows_its_mounted_valve() {
+    let mut b = Bench::new();
+    let s = b.supply();
+    let drive = b.add(ComponentKind::ValveDrive {
+        bore_mm: 25.0,
+        stroke_mm: 200.0,
+        load_kg: 1.0,
+        marks: vec![Mark {
+            label: "a1".into(),
+            position_mm: 200.0,
+        }],
+        valve: ValveSpec::push_button(Ways::W52),
+    });
+    assert_eq!(
+        b.ed.doc.component(drive).unwrap().kind.ports().len(),
+        3,
+        "1, 3 and 5 outside"
+    );
+    b.connect(s, 0, drive, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.3);
+    assert!(position(&sim, drive) <= 0.01, "rests retracted");
+    assert!(sim.is_manual(drive));
+    sim.set_pressed(drive, true, true);
+    let t = time_until(&mut sim, 5.0, |s| position(s, drive) >= 1.0);
+    assert!(t.is_finite(), "the mounted valve extends it");
+    sim.set_pressed(drive, true, false);
+    let t = time_until(&mut sim, 5.0, |s| position(s, drive) <= 0.0);
+    assert!(t.is_finite(), "and the spring return retracts it");
+}

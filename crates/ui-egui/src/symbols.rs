@@ -31,7 +31,22 @@ pub struct Pen<'a> {
 
 type P = (f32, f32);
 
-impl Pen<'_> {
+impl<'a> Pen<'a> {
+    /// The same pen with its origin moved to local point `p` (for symbols made of others).
+    fn shifted(&self, p: P) -> Pen<'a> {
+        Pen {
+            painter: self.painter,
+            origin: self.s(p),
+            rotation: self.rotation,
+            zoom: self.zoom,
+            color: self.color,
+            captions: self.captions,
+            energized: self.energized,
+            lamp_on: self.lamp_on,
+            hydraulic: self.hydraulic,
+        }
+    }
+
     pub fn s(&self, p: P) -> Pos2 {
         let r = Point::new(p.0, p.1).rotated(self.rotation);
         self.origin + vec2(r.x, r.y) * self.zoom
@@ -251,6 +266,52 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
             b(-10.0, -20.0, 10.0, 20.0)
         }
         ComponentKind::CounterCoil { .. } => b(-10.0, -20.0, 40.0, 20.0),
+        ComponentKind::LogicGroup { .. } => b(-50.0, -20.0, 50.0, 20.0),
+        ComponentKind::StepSequencer { steps } => {
+            let n = f32::from(fluidcraft_model::component::sequencer_steps(*steps));
+            b(-80.0, -20.0, 30.0 * n - 50.0, 20.0)
+        }
+        ComponentKind::Drain { .. } => b(-8.0, -10.0, 8.0, 10.0),
+        ComponentKind::TandemCylinder { .. } => b(-62.0, -12.0, 120.0, 20.0),
+        ComponentKind::ValveDrive { valve, .. } => {
+            let (c0, c1) = bounds(&drive_cylinder());
+            let (v0, v1) = bounds(&ComponentKind::Valve(valve.clone()));
+            let o = fluidcraft_model::component::VALVE_DRIVE_VALVE;
+            b(
+                c0.x.min(v0.x + o.x),
+                c0.y.min(v0.y + o.y),
+                c1.x.max(v1.x + o.x),
+                c1.y.max(v1.y + o.y),
+            )
+        }
+    }
+}
+
+/// The drive part of a [`ComponentKind::ValveDrive`], drawn as a rodless cylinder.
+fn drive_cylinder() -> ComponentKind {
+    if let ComponentKind::DoubleActingCylinder {
+        bore_mm,
+        rod_mm,
+        stroke_mm,
+        load_kg,
+        marks,
+        options,
+        through_rod,
+        ..
+    } = ComponentKind::double_acting(100.0)
+    {
+        ComponentKind::DoubleActingCylinder {
+            bore_mm,
+            rod_mm,
+            stroke_mm,
+            load_kg,
+            marks,
+            options,
+            through_rod,
+            rodless: true,
+        }
+    } else {
+        ComponentKind::double_acting(100.0)
     }
 }
 
@@ -762,6 +823,86 @@ fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bo
             pen.line((30.0, 0.0), (40.0, 0.0));
             pen.line((0.0, 12.0), (0.0, 20.0));
             pen.line((0.0, -12.0), (0.0, -20.0));
+        }
+        ComponentKind::LogicGroup { and } => {
+            logic_box(
+                pen,
+                (-50.0, -10.0),
+                (50.0, 10.0),
+                if *and { "&" } else { "\u{2265}1" },
+                false,
+            );
+            for x in [-40.0, 0.0, 40.0] {
+                pen.line((x, 10.0), (x, 20.0));
+            }
+            pen.line((0.0, -10.0), (0.0, -20.0));
+        }
+        ComponentKind::StepSequencer { steps } => {
+            let n = fluidcraft_model::component::sequencer_steps(*steps);
+            let active = match view {
+                PartView::Count { count, .. } => count,
+                _ => 0,
+            };
+            let right = 30.0 * f32::from(n) - 50.0;
+            for i in 0..n {
+                let x = -40.0 + 30.0 * f32::from(i);
+                if u32::from(i) + 1 == active {
+                    pen.painter.rect_filled(
+                        egui::Rect::from_two_pos(pen.s((x - 10.0, -12.0)), pen.s((x + 20.0, 12.0))),
+                        0.0,
+                        pen.energized,
+                    );
+                }
+                pen.line((x - 10.0, -12.0), (x - 10.0, 12.0));
+                pen.text(
+                    (x + 5.0, 0.0),
+                    &(i + 1).to_string(),
+                    8.0,
+                    egui::Align2::CENTER_CENTER,
+                    pen.color,
+                );
+                pen.line((x, -12.0), (x, -20.0));
+                pen.line((x + 10.0, 12.0), (x + 10.0, 20.0));
+            }
+            pen.rect((-70.0, -12.0), (right, 12.0));
+            pen.text(
+                (-62.0, -3.0),
+                "St",
+                6.5,
+                egui::Align2::LEFT_CENTER,
+                pen.color,
+            );
+            pen.line((-80.0, 0.0), (-70.0, 0.0));
+            pen.line((-80.0, 10.0), (-70.0, 10.0));
+            pen.line((-60.0, 12.0), (-60.0, 20.0));
+        }
+        ComponentKind::Drain { automatic } => {
+            pen.line((0.0, -10.0), (0.0, -6.0));
+            pen.polyline(&[(-7.0, -6.0), (7.0, -6.0), (0.0, 4.0), (-7.0, -6.0)]);
+            pen.line((0.0, 4.0), (0.0, 9.0));
+            pen.line((-3.0, 9.0), (3.0, 9.0));
+            if *automatic {
+                pen.circle((0.0, -2.5), 1.8);
+            }
+        }
+        ComponentKind::TandemCylinder { .. } => tandem_cylinder(pen, position(view)),
+        ComponentKind::ValveDrive { valve: spec, .. } => {
+            draw(pen, &drive_cylinder(), view, &[false, false]);
+            // Inside passages: valve port 4 to chamber A, port 2 to chamber B.
+            pen.polyline(&[(-30.0, 20.0), (-30.0, 30.0), (-10.0, 30.0), (-10.0, 40.0)]);
+            pen.polyline(&[(30.0, 20.0), (30.0, 30.0), (10.0, 30.0), (10.0, 40.0)]);
+            let o = fluidcraft_model::component::VALVE_DRIVE_VALVE;
+            let mut outside = open_ports.iter().copied();
+            let valve_open: Vec<bool> = (0..spec.ports().len())
+                .map(|i| {
+                    if i == 1 || i == 3 {
+                        false
+                    } else {
+                        outside.next().unwrap_or(true)
+                    }
+                })
+                .collect();
+            valve(&pen.shifted((o.x, o.y)), spec, 0.0, &valve_open);
         }
         ComponentKind::StepperModule { start } => {
             let text = if *start { "Step (start)" } else { "Step" };
@@ -1435,6 +1576,28 @@ fn multi_cylinder(pen: &Pen, pos: f32) {
     pen.filled_rect((px - 2.0, -9.0), (px + 2.0, 9.0));
     pen.rect((px + 2.0, -2.5), (px + 56.0, 2.5));
     pen.filled_rect((-56.0, -9.0), (-52.0, 9.0));
+    for x in [-50.0, -10.0, 10.0, 50.0] {
+        pen.thin_line((x, 10.0), (x, 20.0));
+    }
+}
+
+/// Two-piston cylinder: two chambers in one barrel, both pistons on one rod.
+fn tandem_cylinder(pen: &Pen, pos: f32) {
+    pen.rect((-60.0, -10.0), (-2.0, 10.0));
+    pen.polyline(&[
+        (60.0, -2.5),
+        (60.0, -10.0),
+        (2.0, -10.0),
+        (2.0, 10.0),
+        (60.0, 10.0),
+        (60.0, 2.5),
+    ]);
+    let travel = 50.0 * pos;
+    let (rear, front) = (-56.0 + travel, 6.0 + travel);
+    pen.filled_rect((rear - 2.0, -9.0), (rear + 2.0, 9.0));
+    pen.filled_rect((front - 2.0, -9.0), (front + 2.0, 9.0));
+    // One rod through the middle wall, out of the front.
+    pen.rect((rear + 2.0, -2.5), (front + 58.0, 2.5));
     for x in [-50.0, -10.0, 10.0, 50.0] {
         pen.thin_line((x, 10.0), (x, 20.0));
     }

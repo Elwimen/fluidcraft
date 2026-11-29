@@ -475,6 +475,40 @@ impl Stepper {
     }
 }
 
+/// Step sequencer: one step active at a time, each feeding its output until acknowledged.
+pub(crate) struct Sequencer {
+    pub start: Signal,
+    pub reset: Signal,
+    pub acks: Vec<Signal>,
+    pub outs: Vec<Output>,
+    /// Active step, 1-based; 0 while waiting for a start.
+    pub step: usize,
+}
+
+impl Sequencer {
+    pub fn update(&mut self, nodes: &[Node], edges: &mut [Edge]) {
+        let started = self.start.update(nodes);
+        self.reset.update(nodes);
+        for a in &mut self.acks {
+            a.update(nodes);
+        }
+        let n = self.outs.len();
+        if self.reset.on {
+            self.step = 0;
+        } else if self.step == 0 {
+            if started {
+                self.step = 1;
+            }
+        } else if self.acks.get(self.step - 1).is_some_and(|a| a.on) {
+            // One step per update: the next step waits for its own acknowledgement.
+            self.step = if self.step < n { self.step + 1 } else { 0 };
+        }
+        for (i, out) in self.outs.iter().enumerate() {
+            out.set(i + 1 == self.step, edges);
+        }
+    }
+}
+
 /// Pneumatic counter.
 pub(crate) struct Counter {
     pub count_in: Signal,
