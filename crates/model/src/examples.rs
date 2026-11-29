@@ -1,7 +1,7 @@
 //! Built-in example circuits (original FluidCraft content), built through the same commands
 //! the editor uses so they always match the current port layouts.
 
-use fluidcraft_model::{
+use crate::{
     Command, ComponentId, ComponentKind, ContactOperation, Document, Mark, Point, PortRef,
     ValveSpec, Ways, command::Outcome,
 };
@@ -359,16 +359,10 @@ fn vacuum_gripper() -> Document {
 fn hydraulic_tandem() -> ComponentKind {
     let mut v = ValveSpec::new(
         Ways::W43,
-        vec![
-            fluidcraft_model::Actuator::Lever,
-            fluidcraft_model::Actuator::Spring,
-        ],
-        vec![
-            fluidcraft_model::Actuator::Lever,
-            fluidcraft_model::Actuator::Spring,
-        ],
+        vec![crate::Actuator::Lever, crate::Actuator::Spring],
+        vec![crate::Actuator::Lever, crate::Actuator::Spring],
     );
-    v.centre = fluidcraft_model::Centre::Tandem;
+    v.centre = crate::Centre::Tandem;
     v.flow_l_min = 40.0;
     ComponentKind::Valve(v)
 }
@@ -376,7 +370,7 @@ fn hydraulic_tandem() -> ComponentKind {
 /// Hydraulics: power unit, 4/3 tandem-centre lever valve, double-acting cylinder.
 fn hydraulic_cylinder() -> Document {
     let mut b = Builder::new("Hydraulic cylinder with a 4/3 tandem-centre valve");
-    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    b.doc.medium = crate::Medium::Hydraulic;
     let cyl = b.add(
         ComponentKind::cylinder(40.0, 22.0, 200.0, 20.0),
         330.0,
@@ -403,7 +397,7 @@ fn hydraulic_cylinder() -> Document {
 /// Hydraulics: a motor whose speed is held by a pressure-compensated flow control valve.
 fn hydraulic_motor() -> Document {
     let mut b = Builder::new("Hydraulic motor with a pressure-compensated flow control");
-    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    b.doc.medium = crate::Medium::Hydraulic;
     let motor = b.add(
         ComponentKind::AirMotor {
             displacement_cm3: 8.0,
@@ -478,7 +472,7 @@ fn power_unit(b: &mut Builder, max_bar: f64, x: f32, y: f32) -> ComponentId {
 /// valve in the rod-side line, opened by the pressure in the cap-side line.
 fn counterbalance() -> Document {
     let mut b = Builder::new("Counterbalance valve holding a running load");
-    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    b.doc.medium = crate::Medium::Hydraulic;
     let mut kind = ComponentKind::cylinder(40.0, 22.0, 200.0, 50.0);
     if let ComponentKind::DoubleActingCylinder { options, .. } = &mut kind {
         // The load pulls the rod out (a press ram or a lowered arm).
@@ -512,7 +506,7 @@ fn counterbalance() -> Document {
 /// so the cylinder extends at pump flow over the rod area.
 fn regenerative() -> Document {
     let mut b = Builder::new("Regenerative circuit: fast extension");
-    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    b.doc.medium = crate::Medium::Hydraulic;
     let cyl = b.add(
         ComponentKind::cylinder(40.0, 22.0, 400.0, 20.0),
         330.0,
@@ -533,7 +527,7 @@ fn regenerative() -> Document {
 /// dumping oil over a relief valve; a pilot-operated relief guards the line.
 fn compensated_pump() -> Document {
     let mut b = Builder::new("Pressure-compensated pump and pilot-operated relief");
-    b.doc.medium = fluidcraft_model::Medium::Hydraulic;
+    b.doc.medium = crate::Medium::Hydraulic;
     let cyl = b.add(
         ComponentKind::cylinder(40.0, 22.0, 200.0, 20.0),
         330.0,
@@ -541,16 +535,10 @@ fn compensated_pump() -> Document {
     );
     let mut v = ValveSpec::new(
         Ways::W43,
-        vec![
-            fluidcraft_model::Actuator::Lever,
-            fluidcraft_model::Actuator::Spring,
-        ],
-        vec![
-            fluidcraft_model::Actuator::Lever,
-            fluidcraft_model::Actuator::Spring,
-        ],
+        vec![crate::Actuator::Lever, crate::Actuator::Spring],
+        vec![crate::Actuator::Lever, crate::Actuator::Spring],
     );
-    v.centre = fluidcraft_model::Centre::Closed;
+    v.centre = crate::Centre::Closed;
     v.flow_l_min = 40.0;
     let valve = b.valve(v, 300.0, 200.0);
     let pump = b.add(ComponentKind::pump(10.0, true, 50.0), 300.0, 340.0);

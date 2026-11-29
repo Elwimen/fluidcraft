@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/model", "crates/sim", "crates/ui-egui", "apps/fluidcraft", "apps/fluidcraft-web"]
+members = ["crates/model", "crates/sim", "crates/agent", "crates/ui-egui", "apps/fluidcraft", "apps/fluidcraft-cli", "apps/fluidcraft-web"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ rust-version = "1.90"
 fluidcraft-model = { path = "crates/model" }
 fluidcraft-sim = { path = "crates/sim" }
 fluidcraft-ui-egui = { path = "crates/ui-egui" }
+fluidcraft-agent = { path = "crates/agent" }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

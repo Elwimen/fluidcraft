@@ -14,6 +14,7 @@ pub mod command;
 pub mod component;
 pub mod document;
 pub mod electric;
+pub mod examples;
 pub mod geom;
 pub mod media;
 pub mod valve;

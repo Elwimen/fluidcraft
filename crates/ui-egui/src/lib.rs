@@ -15,7 +15,7 @@ mod canvas;
 mod chrome;
 mod diagram;
 mod edit;
-pub mod examples;
+pub use fluidcraft_model::examples;
 mod icons;
 mod panels;
 mod prefs;

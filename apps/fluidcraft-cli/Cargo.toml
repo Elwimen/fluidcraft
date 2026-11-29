@@ -1,0 +1,19 @@
+[package]
+name = "fluidcraft-cli"
+description = "FluidCraft on the command line: simulate circuit files, export examples, and serve MCP to agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fluidcraft-cli"
+path = "src/main.rs"
+
+[dependencies]
+fluidcraft-agent.workspace = true
+fluidcraft-model.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@ Every asset in this repository is listed here.
 | Path | Title | Author | Source | Licence | Added | Modifications |
 |---|---|---|---|---|---|---|
 | `crates/ui-egui/src/symbols.rs` | Circuit symbols (vector, drawn in code after ISO 1219-1 conventions) | FluidCraft contributors | original work | MIT OR Apache-2.0 | 2026-11-28 | — |
-| `crates/ui-egui/src/examples.rs` | Example circuits | FluidCraft contributors | original work | MIT OR Apache-2.0 | 2026-11-28 | — |
+| `crates/model/src/examples.rs` | Example circuits | FluidCraft contributors | original work | MIT OR Apache-2.0 | 2026-11-28 | — |
 | `crates/ui-egui/src/icons.rs` | Interface icons (SVG path masters for the UI kit) | FluidCraft contributors | original work | MIT OR Apache-2.0 | 2026-11-29 | — |
 | `crates/ui-egui/fonts/ibm-plex-sans/IBMPlexSans-Variable.ttf` | IBM Plex Sans (variable) | IBM Corp. | https://github.com/IBM/plex (via google/fonts; copied unmodified from SolidCraft's `crates/look/fonts`) | SIL OFL 1.1 (`OFL.txt` beside it) | 2026-11-29 | — |
 | `crates/ui-egui/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf` | IBM Plex Mono Regular | IBM Corp. | https://github.com/IBM/plex (via google/fonts; copied unmodified from SolidCraft's `crates/look/fonts`) | SIL OFL 1.1 (`OFL.txt` beside it) | 2026-11-29 | — |

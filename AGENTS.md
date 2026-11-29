@@ -15,8 +15,9 @@ classic educational fluid-power simulators, with a modern egui UI.
   bound sizes, use `get()` for indices derived from input. Crash fixes come with a test.
 - **Everything is a command.** Circuit edits go through `fluidcraft_model::Command` and
   `Editor`, so undo, files, and later CLI/MCP all share one path.
-- **Layering.** `model` (no GUI, no sim) ← `sim` (no GUI) ← `ui-egui` (no file dialogs,
-  builds for wasm) ← `apps/fluidcraft` (desktop: eframe + rfd) and `apps/fluidcraft-web`
+- **Layering.** `model` (no GUI, no sim) ← `sim` (no GUI) ← `agent` (headless session, tools,
+  MCP; no GUI) and `ui-egui` (no file dialogs, builds for wasm) ← `apps/fluidcraft-cli`,
+  `apps/fluidcraft` (desktop: eframe + rfd) and `apps/fluidcraft-web`
   (browser: eframe web runner, file picker, downloads, local-storage autosave).
 - **Runs in the browser.** Everything below the apps must build for
   `wasm32-unknown-unknown`: no threads, no `std::fs`, no native-only crates.
@@ -67,4 +68,7 @@ symbol artwork, text or library data. Note in the commit when a fact came from t
 | Symbols | `crates/ui-egui/src/symbols.rs` |
 | Sheet interaction | `crates/ui-egui/src/canvas.rs` |
 | Library and properties panels | `crates/ui-egui/src/panels.rs` |
-| Example circuits | `crates/ui-egui/src/examples.rs` |
+| Example circuits | `crates/model/src/examples.rs` |
+| Agent tools, MCP server | `crates/agent/src/{tools,mcp,session}.rs` |
+| Command line | `apps/fluidcraft-cli/src/main.rs` |
+| Window chrome (UI kit) | `crates/ui-egui/src/chrome.rs` |
