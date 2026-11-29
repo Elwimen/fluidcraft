@@ -5,7 +5,9 @@
 //! Loads do not conduct, so two loads in series stay off. A network connected to both rails
 //! through closed contacts is a short circuit: everything is switched off and the short is
 //! reported. Relay contacts follow their coil after a short pick-up time plus any on / off
-//! delay, which also breaks the logical loop of self-holding circuits.
+//! delay, which also breaks the logical loop of self-holding circuits. A counter counts the
+//! rising edges of its count coil and switches its contacts (by label, like a relay's) once
+//! the count reaches its preset; its reset coil clears the count and blocks counting.
 
 use std::collections::HashMap;
 
@@ -46,6 +48,9 @@ struct Contact {
 
 enum LoadKind {
     Relay(usize),
+    /// A counter's count coil (A1/A2) or reset coil (R1/R2), by index into `counters`.
+    Count(usize),
+    Reset(usize),
     Solenoid(usize),
     Lamp,
 }
@@ -66,6 +71,16 @@ struct Relay {
     closed: bool,
 }
 
+struct Counter {
+    label: usize,
+    preset: u32,
+    count: u32,
+    /// Count coil energized in the previous step (for edge detection).
+    was_on: bool,
+    count_on: bool,
+    reset_on: bool,
+}
+
 /// What the UI shows for an electrical component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElectricView {
@@ -73,6 +88,8 @@ pub enum ElectricView {
     Contact { closed: bool },
     /// A coil or lamp: is it energized.
     Load { energized: bool },
+    /// A counter: its count and preset.
+    Count { count: u32, preset: u32 },
 }
 
 #[derive(Default)]
@@ -84,6 +101,7 @@ pub(crate) struct Electric {
     loads: Vec<Load>,
     /// One per relay coil component, indexed like the `LoadKind::Relay` payload.
     relays: Vec<Relay>,
+    counters: Vec<Counter>,
     /// Per relay label: is any relay with that label switched.
     relay_closed: Vec<bool>,
     /// Per net: connected to +24 V.
@@ -141,7 +159,10 @@ impl Electric {
                         ContactOperation::Relay { label } => {
                             Operation::Relay(labels.relays.id(label))
                         }
-                        ContactOperation::Limit { mark } => Operation::Limit(labels.marks.id(mark)),
+                        ContactOperation::Limit { mark }
+                        | ContactOperation::Proximity { mark, .. } => {
+                            Operation::Limit(labels.marks.id(mark))
+                        }
                     };
                     e.contacts.push(Contact {
                         id,
@@ -210,6 +231,29 @@ impl Electric {
                         energized: false,
                     });
                 }
+                ComponentKind::CounterCoil { preset } => {
+                    let index = e.counters.len();
+                    e.counters.push(Counter {
+                        label: labels.relays.id(label),
+                        preset: (*preset).max(1),
+                        count: 0,
+                        was_on: false,
+                        count_on: false,
+                        reset_on: false,
+                    });
+                    e.loads.push(Load {
+                        id,
+                        nets,
+                        kind: LoadKind::Count(index),
+                        energized: false,
+                    });
+                    e.loads.push(Load {
+                        id,
+                        nets: [term(id, 2), term(id, 3)],
+                        kind: LoadKind::Reset(index),
+                        energized: false,
+                    });
+                }
                 ComponentKind::SolenoidCoil => e.loads.push(Load {
                     id,
                     nets,
@@ -240,12 +284,18 @@ impl Electric {
                 closed: c.actuated != c.normally_closed,
             });
         }
-        self.loads
-            .iter()
-            .find(|l| l.id == id)
-            .map(|l| ElectricView::Load {
-                energized: l.energized,
-            })
+        let load = self.loads.iter().find(|l| l.id == id)?;
+        if let LoadKind::Count(i) = load.kind
+            && let Some(c) = self.counters.get(i)
+        {
+            return Some(ElectricView::Count {
+                count: c.count,
+                preset: c.preset,
+            });
+        }
+        Some(ElectricView::Load {
+            energized: load.energized,
+        })
     }
 
     pub fn is_manual(&self, id: ComponentId) -> bool {
@@ -291,6 +341,17 @@ impl Electric {
                 if let Some(relay) = self.relays.get_mut(*r) {
                     relay.on_delay = on_delay_s.max(0.0);
                     relay.off_delay = off_delay_s.max(0.0);
+                }
+                true
+            }
+            ComponentKind::CounterCoil { preset } => {
+                let Some(LoadKind::Count(i)) =
+                    self.loads.iter().find(|l| l.id == id).map(|l| &l.kind)
+                else {
+                    return false;
+                };
+                if let Some(c) = self.counters.get_mut(*i) {
+                    c.preset = (*preset).max(1);
                 }
                 true
             }
@@ -383,9 +444,25 @@ impl Electric {
                         *c = true;
                     }
                 }
+                LoadKind::Count(i) => {
+                    if let Some(c) = self.counters.get_mut(i) {
+                        c.count_on = l.energized;
+                    }
+                }
+                LoadKind::Reset(i) => {
+                    if let Some(c) = self.counters.get_mut(i) {
+                        c.reset_on = l.energized;
+                    }
+                }
                 LoadKind::Lamp => {}
             }
         }
+        self.switch_relays_and_counters(dt);
+    }
+
+    /// Relays follow their coils (pick-up / drop-out time and delays); counters count and
+    /// switch at their preset.
+    fn switch_relays_and_counters(&mut self, dt: f64) {
         // 4. Relays, with pick-up / drop-out time and delays.
         self.relay_closed.iter_mut().for_each(|r| *r = false);
         for r in &mut self.relays {
@@ -403,6 +480,20 @@ impl Electric {
                 && let Some(c) = self.relay_closed.get_mut(r.label)
             {
                 *c = true;
+            }
+        }
+        // 5. Counters: count rising edges up to the preset; reset wins.
+        for c in &mut self.counters {
+            if c.reset_on {
+                c.count = 0;
+            } else if c.count_on && !c.was_on {
+                c.count = c.count.saturating_add(1).min(c.preset);
+            }
+            c.was_on = c.count_on;
+            if c.count >= c.preset
+                && let Some(r) = self.relay_closed.get_mut(c.label)
+            {
+                *r = true;
             }
         }
     }

@@ -291,7 +291,12 @@ impl FluidApp {
                 .map(|c| c.label.clone())
                 .collect()
         };
-        let relays = labels_of(|k| matches!(k, ComponentKind::RelayCoil { .. }));
+        let relays = labels_of(|k| {
+            matches!(
+                k,
+                ComponentKind::RelayCoil { .. } | ComponentKind::CounterCoil { .. }
+            )
+        });
         let solenoids = labels_of(|k| matches!(k, ComponentKind::SolenoidCoil));
         let cx = EditContext {
             label: &c.label,
@@ -785,7 +790,7 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
         ComponentKind::ProportionalRegulator { command_v } => ui
             .add(egui::Slider::new(command_v, 0.0..=10.0).text("Command V"))
             .changed(),
-        ComponentKind::PneumaticCounter { preset } => {
+        ComponentKind::PneumaticCounter { preset } | ComponentKind::CounterCoil { preset } => {
             ui.horizontal(|ui| {
                 ui.label("Preset");
                 ui.add(egui::DragValue::new(preset).range(1..=9999))
@@ -1282,6 +1287,21 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             );
             c
         }
+        ComponentKind::CounterCoil { preset } => {
+            let c = ui
+                .horizontal(|ui| {
+                    ui.label("Preset");
+                    ui.add(egui::DragValue::new(preset).range(1..=9999))
+                        .changed()
+                })
+                .inner;
+            hint(
+                ui,
+                "Pulses on A1/A2 count; its contacts (relay contacts with its label) switch \
+                 at the preset; a voltage on R1/R2 resets it.",
+            );
+            c
+        }
         ComponentKind::PneumaticCounter { preset } => {
             let c = ui
                 .horizontal(|ui| {
@@ -1509,6 +1529,24 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
                 }
                 ContactOperation::Limit { mark } => {
                     ui.label("Mark");
+                    changed |= label_picker(ui, mark, cx.marks, "mark");
+                }
+                ContactOperation::Proximity { sensor, mark } => {
+                    egui::ComboBox::from_id_salt("proximity_sensor")
+                        .selected_text(sensor.label())
+                        .show_ui(ui, |ui| {
+                            for choice in fluidcraft_model::ProximitySensor::ALL {
+                                if ui
+                                    .selectable_label(*sensor == choice, choice.label())
+                                    .clicked()
+                                    && *sensor != choice
+                                {
+                                    *sensor = choice;
+                                    changed = true;
+                                }
+                            }
+                        });
+                    ui.label("at mark");
                     changed |= label_picker(ui, mark, cx.marks, "mark");
                 }
                 ContactOperation::PushButton | ContactOperation::Latching => {}

@@ -377,6 +377,11 @@ pub enum ComponentKind {
         #[serde(default)]
         off_delay_s: f64,
     },
+    /// Electrical counter: pulses on A1/A2 count up, a voltage on R1/R2 resets it. Its
+    /// contacts (relay contacts with its label) switch once the count reaches `preset`.
+    CounterCoil {
+        preset: u32,
+    },
     /// Valve solenoid coil; valve actuators refer to its component label (Y1 …).
     SolenoidCoil,
     /// Indicator lamp.
@@ -453,6 +458,17 @@ impl CylinderOptions {
         )?;
         range("cushion_pct", self.cushion_pct, 0.0, 100.0)?;
         range("force_n", self.force_n, -100_000.0, 100_000.0)
+    }
+}
+
+/// A proximity sensor contact (normally open) without a mark yet.
+fn proximity(sensor: crate::ProximitySensor) -> ComponentKind {
+    ComponentKind::Contact {
+        normally_closed: false,
+        operation: ContactOperation::Proximity {
+            sensor,
+            mark: String::new(),
+        },
     }
 }
 
@@ -681,6 +697,7 @@ impl ComponentKind {
             ComponentKind::PilotedCheckValve { .. } => &["pilot_bar"],
             ComponentKind::AirMotor { .. } => &["load_nm"],
             ComponentKind::RelayCoil { .. } => &["on_delay_s", "off_delay_s"],
+            ComponentKind::CounterCoil { .. } => &["preset"],
             _ => &[],
         }
     }
@@ -1390,6 +1407,19 @@ impl ComponentKind {
             ),
             e(
                 "Electrical",
+                "Timer relay (off delay)",
+                ComponentKind::RelayCoil {
+                    on_delay_s: 0.0,
+                    off_delay_s: 1.0,
+                },
+            ),
+            e(
+                "Electrical",
+                "Counter",
+                ComponentKind::CounterCoil { preset: 3 },
+            ),
+            e(
+                "Electrical",
                 "Limit switch",
                 ComponentKind::Contact {
                     normally_closed: false,
@@ -1405,6 +1435,26 @@ impl ComponentKind {
                     normally_closed: false,
                     threshold_bar: 4.0,
                 },
+            ),
+            e(
+                "Electrical",
+                "Proximity sensor (magnetic)",
+                proximity(crate::ProximitySensor::Magnetic),
+            ),
+            e(
+                "Electrical",
+                "Proximity sensor (inductive)",
+                proximity(crate::ProximitySensor::Inductive),
+            ),
+            e(
+                "Electrical",
+                "Proximity sensor (capacitive)",
+                proximity(crate::ProximitySensor::Capacitive),
+            ),
+            e(
+                "Electrical",
+                "Proximity sensor (optical)",
+                proximity(crate::ProximitySensor::Optical),
             ),
             e("Electrical", "Valve solenoid", ComponentKind::SolenoidCoil),
             e("Electrical", "Indicator lamp", ComponentKind::Lamp),
@@ -1522,6 +1572,7 @@ impl ComponentKind {
                     "Relay"
                 }
             }
+            ComponentKind::CounterCoil { .. } => "Counter",
             ComponentKind::SolenoidCoil => "Valve solenoid",
             ComponentKind::Lamp => "Indicator lamp",
         }
@@ -1578,9 +1629,13 @@ impl ComponentKind {
             | ComponentKind::ElectricSupply
             | ComponentKind::ElectricGround => "",
             ComponentKind::Reservoir { .. } => "Z",
+            ComponentKind::Contact {
+                operation: ContactOperation::Proximity { .. },
+                ..
+            } => "B",
             ComponentKind::Contact { .. } => "S",
             ComponentKind::PressureSwitch { .. } => "B",
-            ComponentKind::RelayCoil { .. } => "K",
+            ComponentKind::RelayCoil { .. } | ComponentKind::CounterCoil { .. } => "K",
             ComponentKind::SolenoidCoil => "Y",
             ComponentKind::Lamp => "H",
         }
@@ -1596,6 +1651,7 @@ impl ComponentKind {
                 | ComponentKind::PressureSwitch { .. }
                 | ComponentKind::VacuumSwitch { .. }
                 | ComponentKind::RelayCoil { .. }
+                | ComponentKind::CounterCoil { .. }
                 | ComponentKind::SolenoidCoil
                 | ComponentKind::Lamp
         )
@@ -1800,6 +1856,12 @@ impl ComponentKind {
             ComponentKind::RelayCoil { .. } | ComponentKind::SolenoidCoil => vec![
                 port("A1", 0.0, -20.0, Electric),
                 port("A2", 0.0, 20.0, Electric),
+            ],
+            ComponentKind::CounterCoil { .. } => vec![
+                port("A1", 0.0, -20.0, Electric),
+                port("A2", 0.0, 20.0, Electric),
+                port("R1", 30.0, -20.0, Electric),
+                port("R2", 30.0, 20.0, Electric),
             ],
             ComponentKind::Lamp => vec![
                 port("X1", 0.0, -20.0, Electric),
@@ -2014,6 +2076,9 @@ impl ComponentKind {
             } => {
                 range("on_delay_s", *on_delay_s, 0.0, 3600.0)?;
                 range("off_delay_s", *off_delay_s, 0.0, 3600.0)
+            }
+            ComponentKind::CounterCoil { preset } => {
+                range("preset", f64::from(*preset), 1.0, 9999.0)
             }
             ComponentKind::QuickExhaustValve
             | ComponentKind::Silencer

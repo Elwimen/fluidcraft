@@ -24,7 +24,7 @@ pub use component::{
     ComponentKind, Conditioning, CylinderOptions, Domain, LibraryEntry, Mark, PortDef, PortRole,
 };
 pub use document::{Component, ComponentId, Document, Line, LineId, Medium, PortRef};
-pub use electric::ContactOperation;
+pub use electric::{ContactOperation, ProximitySensor};
 pub use geom::Point;
 pub use media::Media;
 pub use valve::{Actuator, Centre, Exhaust, ValveSpec, Ways};

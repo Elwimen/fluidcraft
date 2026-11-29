@@ -6,7 +6,8 @@
 use egui::{Color32, Painter, Pos2, Shape, Stroke, pos2, vec2};
 use fluidcraft_model::valve::SLOT;
 use fluidcraft_model::{
-    Actuator, ComponentKind, ContactOperation, Exhaust, Mark, Point, PortRole, ValveSpec,
+    Actuator, ComponentKind, ContactOperation, Exhaust, Mark, Point, PortRole, ProximitySensor,
+    ValveSpec,
 };
 use fluidcraft_sim::PartView;
 
@@ -244,11 +245,12 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
         ComponentKind::ElectricSupply | ComponentKind::ElectricGround => {
             b(-14.0, -10.0, 14.0, 10.0)
         }
-        ComponentKind::Contact { .. } => b(-20.0, -20.0, 8.0, 20.0),
+        ComponentKind::Contact { .. } => b(-22.0, -20.0, 8.0, 20.0),
         ComponentKind::PressureSwitch { .. } => b(-40.0, -20.0, 8.0, 20.0),
         ComponentKind::RelayCoil { .. } | ComponentKind::SolenoidCoil | ComponentKind::Lamp => {
             b(-10.0, -20.0, 10.0, 20.0)
         }
+        ComponentKind::CounterCoil { .. } => b(-10.0, -20.0, 40.0, 20.0),
     }
 }
 
@@ -449,6 +451,35 @@ pub fn draw(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]
                 pen.text(
                     (-29.0, -8.0),
                     &format!("{threshold_bar} bar"),
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::CounterCoil { preset } => {
+            let (count, done) = match view {
+                PartView::Count { count, preset } => (count, count >= preset),
+                _ => (0, false),
+            };
+            // Count coil with a count mark, reset coil beside it.
+            coil(pen, done);
+            pen.line((-4.0, 3.0), (0.0, -3.0));
+            pen.line((0.0, -3.0), (4.0, 3.0));
+            pen.rect((21.0, -7.0), (39.0, 7.0));
+            pen.line((30.0, -20.0), (30.0, -7.0));
+            pen.line((30.0, 7.0), (30.0, 20.0));
+            pen.text(
+                (30.0, 0.0),
+                "R",
+                7.0,
+                egui::Align2::CENTER_CENTER,
+                pen.color,
+            );
+            if pen.captions {
+                pen.text(
+                    (15.0, -12.0),
+                    &format!("{count}/{preset}"),
                     6.5,
                     egui::Align2::CENTER_BOTTOM,
                     pen.color,
@@ -1042,6 +1073,43 @@ fn contact_operator(pen: &Pen, op: &ContactOperation) {
                     label,
                     7.0,
                     egui::Align2::RIGHT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ContactOperation::Proximity { sensor, mark } => {
+            pen.dashed((-4.0, 0.0), (-9.0, 0.0));
+            // A diamond (operated by proximity) with what it senses inside.
+            pen.polyline(&[
+                (-9.0, 0.0),
+                (-15.0, -6.0),
+                (-21.0, 0.0),
+                (-15.0, 6.0),
+                (-9.0, 0.0),
+            ]);
+            match sensor {
+                ProximitySensor::Magnetic => {
+                    pen.rect((-18.0, -1.5), (-12.0, 1.5));
+                    pen.filled_rect((-18.0, -1.5), (-15.0, 1.5));
+                }
+                ProximitySensor::Inductive => {
+                    pen.arc((-17.0, 0.0), 1.5, 180.0, 360.0);
+                    pen.arc((-14.0, 0.0), 1.5, 180.0, 360.0);
+                }
+                ProximitySensor::Capacitive => {
+                    pen.line((-16.0, -2.5), (-16.0, 2.5));
+                    pen.line((-14.0, -2.5), (-14.0, 2.5));
+                }
+                ProximitySensor::Optical => {
+                    pen.flow((-18.0, -2.0), (-13.0, 2.0));
+                }
+            }
+            if pen.captions && !mark.is_empty() {
+                pen.text(
+                    (-15.0, -7.0),
+                    mark,
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
                     pen.color,
                 );
             }

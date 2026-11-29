@@ -1747,3 +1747,98 @@ fn a_pump_without_relief_stays_finite() {
     let p = gauge(&sim, g);
     assert!(p.is_finite() && p > 100.0 && p <= 1000.0, "{p}");
 }
+
+#[test]
+fn electric_counter_switches_at_its_preset_and_resets() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let pulse = b.add(pushbutton(false));
+    let reset = b.add(pushbutton(false));
+    let counter = b.add(ComponentKind::CounterCoil { preset: 3 });
+    let contact = b.add(relay_contact("K1", false));
+    let lamp = b.add(ComponentKind::Lamp);
+    assert_eq!(b.ed.doc.component(counter).unwrap().label, "K1");
+    b.connect(plus, 0, pulse, 0);
+    b.connect(pulse, 1, counter, 0);
+    b.connect(counter, 1, zero, 0);
+    b.connect(plus, 0, reset, 0);
+    b.connect(reset, 1, counter, 2);
+    b.connect(counter, 3, zero, 0);
+    b.connect(plus, 0, contact, 0);
+    b.connect(contact, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    let mut sim = b.sim();
+    let tap = |sim: &mut Simulation, id| {
+        sim.set_pressed(id, true, true);
+        run(sim, 0.02);
+        sim.set_pressed(id, true, false);
+    };
+    let count = |sim: &Simulation| match sim.view(counter) {
+        PartView::Count { count, .. } => count,
+        _ => u32::MAX,
+    };
+    for n in 1..=2 {
+        tap(&mut sim, pulse);
+        run(&mut sim, 0.05);
+        assert_eq!(count(&sim), n);
+        assert!(!energized(&sim, lamp), "not before the preset");
+    }
+    // Holding the button is one pulse, not many.
+    sim.set_pressed(pulse, true, true);
+    run(&mut sim, 0.2);
+    sim.set_pressed(pulse, true, false);
+    run(&mut sim, 0.05);
+    assert_eq!(count(&sim), 3);
+    assert!(energized(&sim, lamp), "its contact closes at the preset");
+    tap(&mut sim, pulse);
+    run(&mut sim, 0.05);
+    assert_eq!(count(&sim), 3, "stays at the preset");
+    // Reset blocks counting while held.
+    sim.set_pressed(reset, true, true);
+    run(&mut sim, 0.05);
+    tap(&mut sim, pulse);
+    run(&mut sim, 0.05);
+    assert_eq!(count(&sim), 0);
+    sim.set_pressed(reset, true, false);
+    run(&mut sim, 0.05);
+    assert!(!energized(&sim, lamp));
+}
+
+#[test]
+fn proximity_sensor_switches_at_its_mark() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let sensor = b.add(ComponentKind::Contact {
+        normally_closed: false,
+        operation: fluidcraft_model::ContactOperation::Proximity {
+            sensor: fluidcraft_model::ProximitySensor::Magnetic,
+            mark: "B2".into(),
+        },
+    });
+    assert!(b.ed.doc.component(sensor).unwrap().label.starts_with('B'));
+    let lamp = b.add(ComponentKind::Lamp);
+    b.connect(plus, 0, sensor, 0);
+    b.connect(sensor, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    let s = b.supply();
+    let v = b.valve(ValveSpec::push_button(Ways::W32));
+    let c = b.add(with_marks(
+        ComponentKind::single_acting(50.0),
+        &[("B2", 50.0)],
+    ));
+    b.connect(s, 0, v, 0);
+    b.connect(v, 1, c, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.2);
+    assert!(!energized(&sim, lamp));
+    sim.set_pressed(v, true, true);
+    let t = time_until(&mut sim, 2.0, |s| position(s, c) >= 1.0);
+    assert!(t.is_finite());
+    run(&mut sim, 0.01);
+    assert!(energized(&sim, lamp), "the piston is at B2");
+    sim.set_pressed(v, true, false);
+    time_until(&mut sim, 3.0, |s| position(s, c) <= 0.0);
+    assert!(!energized(&sim, lamp));
+}

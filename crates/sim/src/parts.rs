@@ -1050,6 +1050,7 @@ impl Part {
             | ComponentKind::PressureSwitch { .. }
             | ComponentKind::VacuumSwitch { .. }
             | ComponentKind::RelayCoil { .. }
+            | ComponentKind::CounterCoil { .. }
             | ComponentKind::SolenoidCoil
             | ComponentKind::Lamp => Part::Static,
         }

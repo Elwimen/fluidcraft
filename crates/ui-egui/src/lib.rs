@@ -110,6 +110,8 @@ pub struct FluidApp {
     saved_revision: u64,
     pub(crate) fit_pending: bool,
     pub(crate) show_port_numbers: bool,
+    /// Current-path numbers and contact tables on the ladder diagram.
+    pub(crate) show_current_paths: bool,
     pub(crate) show_diagram: bool,
     /// Seconds of history shown in the diagram.
     pub(crate) diagram_window: f32,
@@ -186,6 +188,7 @@ impl FluidApp {
             saved_revision: 0,
             fit_pending: true,
             show_port_numbers: true,
+            show_current_paths: true,
             show_diagram: true,
             diagram_window: 10.0,
             diagram_rows: std::collections::HashMap::new(),

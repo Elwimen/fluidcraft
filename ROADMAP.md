@@ -73,10 +73,15 @@ modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
 - [x] Streaming answers from endpoints (server-sent events, both protocols)
 - [ ] Images of the sheet for the model
 
+## M6: electrical extras, remaining groups, analog control
+- [x] Current-path numbers and contact tables under relay / counter coils (View > Current
+      paths); proximity sensors (magnetic reed, inductive, capacitive, optical) switching at
+      cylinder marks; electrical counter (count A1/A2, reset R1/R2, contacts by label);
+      off-delay timer relay in the library
+- [ ] Remaining pneumatic groups
+- [ ] Analog control
+
 ## Later (noted 2026-11-28)
-- Electrical extras: rung (current path) numbering, contact tables under coils, proximity
-  sensors (inductive, capacitive, optical, magnetic reed), counters and timers as ladder
-  elements.
 - Analog control: setpoint sources, analog pressure / flow / position sensors, wiring to
   proportional valves; then closed-loop examples.
 - Remaining pneumatic groups: quickstepper, 3-fold shuttle and dual-pressure groups,

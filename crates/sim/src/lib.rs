@@ -556,6 +556,7 @@ impl Simulation {
             return match v {
                 ElectricView::Contact { closed } => PartView::Contact { closed },
                 ElectricView::Load { energized } => PartView::Energized { on: energized },
+                ElectricView::Count { count, preset } => PartView::Count { count, preset },
             };
         }
         self.parts

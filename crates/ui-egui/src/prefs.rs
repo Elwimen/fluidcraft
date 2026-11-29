@@ -16,6 +16,7 @@ struct Prefs {
     show_library: Option<bool>,
     show_diagram: Option<bool>,
     show_port_numbers: Option<bool>,
+    show_current_paths: Option<bool>,
     sim_speed: Option<f64>,
     agent_control: Option<bool>,
     /// The Assistant's model endpoints (their keys are in the system keychain, not here).
@@ -35,6 +36,7 @@ impl FluidApp {
             show_library: Some(self.show_library),
             show_diagram: Some(self.show_diagram),
             show_port_numbers: Some(self.show_port_numbers),
+            show_current_paths: Some(self.show_current_paths),
             sim_speed: Some(self.sim_speed),
             agent_control: Some(self.agent_control),
             endpoints: Some(self.assistant.endpoints.clone()),
@@ -65,6 +67,9 @@ impl FluidApp {
         }
         if let Some(v) = p.show_port_numbers {
             self.show_port_numbers = v;
+        }
+        if let Some(v) = p.show_current_paths {
+            self.show_current_paths = v;
         }
         if let Some(v) = p.agent_control {
             self.agent_control = v;

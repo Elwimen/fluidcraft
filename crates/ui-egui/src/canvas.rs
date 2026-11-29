@@ -64,6 +64,9 @@ impl FluidApp {
         self.draw_grid(&painter, rect, &xf, theme);
         self.draw_lines(&painter, &xf, theme, hit);
         self.draw_components(&painter, &xf, theme, hit);
+        if self.show_current_paths {
+            self.draw_current_paths(&painter, &xf, theme);
+        }
         self.draw_overlays(&painter, &xf, theme, hover, hit);
 
         if self.editor.doc.components.is_empty() && self.placing.is_none() {
@@ -775,6 +778,61 @@ impl FluidApp {
                     egui::FontId::proportional((9.0 * xf.zoom).clamp(7.0, 22.0)),
                     theme.text_dim,
                 );
+            }
+        }
+    }
+
+    /// Ladder diagram annotations: current-path numbers above the diagram and, below it,
+    /// a table under each relay or counter coil of the paths holding its NO and NC contacts.
+    fn draw_current_paths(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme) {
+        let cp = fluidcraft_model::electric::CurrentPaths::of(&self.editor.doc);
+        if cp.paths.is_empty() {
+            return;
+        }
+        let font = egui::FontId::proportional((8.0 * xf.zoom).clamp(6.5, 20.0));
+        let small = egui::FontId::proportional((7.0 * xf.zoom).clamp(6.0, 18.0));
+        let stroke = Stroke::new((0.8 * xf.zoom).clamp(0.6, 2.0), theme.text_dim);
+        for p in &cp.paths {
+            painter.text(
+                xf.to_screen(Point::new(p.x, cp.top - 22.0)),
+                egui::Align2::CENTER_BOTTOM,
+                p.number.to_string(),
+                font.clone(),
+                theme.text_dim,
+            );
+        }
+        for t in &cp.tables {
+            let Some(x) = cp
+                .path_of(t.coil)
+                .and_then(|n| cp.paths.iter().find(|p| p.number == n).map(|p| p.x))
+            else {
+                continue;
+            };
+            let top = cp.bottom + 18.0;
+            let rows = t.normally_open.len().max(t.normally_closed.len()).max(1);
+            let row = 9.0;
+            let bottom = top + 10.0 + rows as f32 * row;
+            let at = |dx: f32, y: f32| xf.to_screen(Point::new(x + dx, y));
+            // Header: a small NO and NC contact, a rule under them, a divider between.
+            painter.line_segment([at(-14.0, top + 10.0), at(14.0, top + 10.0)], stroke);
+            painter.line_segment([at(0.0, top), at(0.0, bottom)], stroke);
+            painter.line_segment([at(-7.0, top + 1.0), at(-7.0, top + 3.5)], stroke);
+            painter.line_segment([at(-7.0, top + 6.5), at(-7.0, top + 9.0)], stroke);
+            painter.line_segment([at(-7.0, top + 6.5), at(-10.0, top + 3.0)], stroke);
+            painter.line_segment([at(7.0, top + 1.0), at(7.0, top + 3.5)], stroke);
+            painter.line_segment([at(7.0, top + 3.5), at(9.0, top + 3.5)], stroke);
+            painter.line_segment([at(7.0, top + 6.5), at(7.0, top + 9.0)], stroke);
+            painter.line_segment([at(7.0, top + 6.5), at(9.0, top + 3.5)], stroke);
+            for (dx, list) in [(-7.0, &t.normally_open), (7.0, &t.normally_closed)] {
+                for (i, n) in list.iter().enumerate() {
+                    painter.text(
+                        at(dx, top + 11.0 + i as f32 * row),
+                        egui::Align2::CENTER_TOP,
+                        n.to_string(),
+                        small.clone(),
+                        theme.text_dim,
+                    );
+                }
             }
         }
     }

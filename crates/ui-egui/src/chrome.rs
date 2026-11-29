@@ -391,6 +391,13 @@ impl FluidApp {
                             true,
                             self.show_port_numbers,
                         ),
+                        (
+                            "paths",
+                            "Current paths",
+                            "paths",
+                            true,
+                            self.show_current_paths,
+                        ),
                         ("diagram", "Diagram", "diagram", true, self.show_diagram),
                         (
                             "library_panel",
@@ -830,6 +837,12 @@ impl FluidApp {
                         Some(self.show_port_numbers),
                     ),
                     with(
+                        item("paths", "Current paths", "paths"),
+                        "",
+                        true,
+                        Some(self.show_current_paths),
+                    ),
+                    with(
                         item("diagram", "State diagram", "diagram"),
                         "",
                         true,
@@ -927,6 +940,7 @@ impl FluidApp {
             "fit" => self.fit_pending = true,
 
             "ports" => self.show_port_numbers = !self.show_port_numbers,
+            "paths" => self.show_current_paths = !self.show_current_paths,
             "diagram" => self.show_diagram = !self.show_diagram,
             "library_panel" => self.show_library = !self.show_library,
             "library_side" => self.set_library_place(crate::library_place::LibraryPlace::Side),
