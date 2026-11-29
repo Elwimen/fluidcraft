@@ -462,8 +462,18 @@ impl Session {
                 continue;
             };
             if let Some(v) = view_json(sim.view(id)) {
+                // Relay coils and their contacts share a label: those get the id too.
+                let shared = self
+                    .doc()
+                    .components
+                    .iter()
+                    .filter(|o| o.label == c.label)
+                    .count()
+                    > 1;
                 let key = if c.label.is_empty() {
                     id.0.to_string()
+                } else if shared {
+                    format!("{}#{}", c.label, id.0)
                 } else {
                     c.label.clone()
                 };
