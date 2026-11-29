@@ -384,6 +384,13 @@ impl FluidApp {
                             true,
                             self.show_library,
                         ),
+                        (
+                            "assistant",
+                            "Assistant",
+                            "assistant",
+                            self.assistant.available(),
+                            self.assistant.open,
+                        ),
                     ],
                 ),
                 group(
@@ -464,7 +471,12 @@ impl FluidApp {
                             "Redo (Ctrl+Y)",
                             editing && self.editor.can_redo(),
                         ),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(self.assistant.available().then(|| {
+                        bar_button("assistant", "assistant", "Assistant (Ctrl+Shift+A)", true)
+                    }))
+                    .collect(),
                     quick: 0,
                     help: app_bar::BarButton {
                         narrow: false,
@@ -849,6 +861,7 @@ impl FluidApp {
             "ports" => self.show_port_numbers = !self.show_port_numbers,
             "diagram" => self.show_diagram = !self.show_diagram,
             "library_panel" => self.show_library = !self.show_library,
+            "assistant" => self.toggle_assistant(),
             "theme" => self.set_dark(!self.dark),
             "agent_control" => {
                 self.agent_control = !self.agent_control;

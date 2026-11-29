@@ -22,8 +22,10 @@ struct App {
     fluid: FluidApp,
     path: Option<PathBuf>,
     title: String,
-    /// Listening for agents, while the user allows it (Settings).
-    control: Option<control::Control>,
+    /// Agent calls waiting for the window, from either endpoint.
+    jobs: control::Jobs,
+    /// Listening for an external agent, while the user allows it (Settings).
+    control: Option<fluidcraft_agent::live::ControlServer>,
 }
 
 fn file_name_of(p: &Path) -> String {
@@ -135,7 +137,7 @@ impl App {
     fn agent_control(&mut self, ctx: &egui::Context) {
         let wanted = self.fluid.agent_control_wanted();
         match (&self.control, wanted) {
-            (None, true) => match control::Control::start(ctx) {
+            (None, true) => match control::start_control(&self.jobs) {
                 Ok(c) => self.control = Some(c),
                 Err(e) => {
                     self.fluid
@@ -147,9 +149,8 @@ impl App {
         }
         self.fluid
             .set_agent_control_listening(self.control.is_some());
-        if let Some(c) = &self.control {
-            c.run_pending(&mut self.fluid);
-        }
+        self.jobs.run_pending(&mut self.fluid);
+        let _ = ctx;
     }
 }
 
@@ -178,6 +179,8 @@ fn main() -> eframe::Result {
             let mut fluid = FluidApp::new();
             fluid.set_agent_control_available(true);
             fluid.set_integrated_titlebar(true);
+            let jobs = control::Jobs::new(&cc.egui_ctx);
+            control::offer_assistant(&mut fluid, &jobs);
             if allow_agents {
                 fluid.allow_agent_control_for_this_run();
             }
@@ -189,6 +192,7 @@ fn main() -> eframe::Result {
                 path: None,
                 title: String::new(),
                 control: None,
+                jobs,
             };
             if let Some(p) = start {
                 app.open_path(p);

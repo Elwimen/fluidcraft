@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod assistant;
 mod canvas;
 mod chrome;
 mod diagram;
@@ -144,6 +145,8 @@ pub struct FluidApp {
     pub(crate) agent_control_this_run: bool,
     /// The app bar is the window's title bar (no OS decorations; desktop).
     pub(crate) integrated_titlebar: bool,
+    /// The in-app Assistant (desktop: the host offers the agents).
+    pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
     pending_copy: Option<String>,
 }
@@ -196,6 +199,7 @@ impl FluidApp {
             agent_control_listening: false,
             agent_control_this_run: false,
             integrated_titlebar: false,
+            assistant: assistant::Assistant::default(),
             pending_copy: None,
         }
     }
@@ -487,6 +491,15 @@ impl FluidApp {
         if let Some(text) = self.pending_copy.take() {
             ctx.copy_text(text);
         }
+        self.assistant_tick(&ctx);
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&KeyboardShortcut::new(
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::A,
+            ))
+        }) {
+            self.toggle_assistant();
+        }
         let mut action = self.shortcuts(&ctx);
         if let Some(a) = self.app_bar(ui) {
             action = Some(a);
@@ -555,6 +568,17 @@ impl FluidApp {
                 .frame(&ctx, t.panel, kit::frame::Side::Left)
                 .inner_margin(margin);
             container.show_edge(ui, panel, frame, |ui| self.library(ui, theme));
+        }
+        if self.assistant.open {
+            let panel = container
+                .edge("assistant", kit::Edge::Right)
+                .default_size(360.0)
+                .min_size(260.0)
+                .resizable(true);
+            let frame = container
+                .frame(&ctx, t.panel, kit::frame::Side::Right)
+                .inner_margin(margin);
+            container.show_edge(ui, panel, frame, |ui| self.assistant_panel(ui));
         }
         let panel = container
             .edge("properties", kit::Edge::Right)

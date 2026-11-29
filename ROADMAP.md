@@ -59,6 +59,16 @@ modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
       into oil is reported. Library switch Pneumatic / Hydraulic works in any circuit.
       Examples: air-over-oil feed, intensifier clamp
 
+## M5: in-app Assistant (first step done)
+- [x] Assistant panel (desktop): a coding agent the user already has (Claude Code via
+      `claude-agent-acp`, OpenCode, Codex, Gemini CLI) over ACP, under the user's own login;
+      FluidCraft stores no keys. The agent's own shell / file / web tools are off; it gets one
+      MCP server bridged to the window through the Assistant's own endpoint. Tools run only
+      during a message; replacing the circuit asks first; one undo step per message; Stop.
+- [ ] Direct model APIs (OpenAI- / Anthropic-compatible, local Ollama / LM Studio) with keys in
+      the system keychain
+- [ ] Markdown in answers, attaching the selection, model / mode pickers, its own window
+
 ## Later (noted 2026-11-28)
 - Electrical extras: rung (current path) numbering, contact tables under coils, proximity
   sensors (inductive, capacitive, optical, magnetic reed), counters and timers as ladder

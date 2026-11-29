@@ -132,6 +132,12 @@ const MASTERS: &[(&str, &str, &str)] = &[
     // Supplies, for the examples menu: air (hollow triangle) and oil (filled).
     master!("air", "M32 8A24 24 0 1 0 32.01 8M32 18L44 40L20 40Z"),
     solid!("oil", "M32 18L44 40L20 40Z", "M32 8A24 24 0 1 0 32.01 8"),
+    // A speech bubble: the Assistant.
+    master!(
+        "assistant",
+        "M10 14L54 14L54 42L28 42L16 52L18 42L10 42Z",
+        "M20 24L44 24M20 32L36 32"
+    ),
     master!(
         "examples",
         "M14 10L50 10L50 54L14 54ZM22 20L42 20M22 30L42 30M22 40L34 40"

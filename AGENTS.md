@@ -71,4 +71,6 @@ symbol artwork, text or library data. Note in the commit when a fact came from t
 | Example circuits | `crates/model/src/examples.rs` |
 | Agent tools, MCP server | `crates/agent/src/{tools,mcp,session}.rs` |
 | Command line | `apps/fluidcraft-cli/src/main.rs` |
-| Window chrome (UI kit) | `crates/ui-egui/src/chrome.rs` |
+| Window chrome (UI kit), title bar, glyphs | `crates/ui-egui/src/{chrome,glyphs}.rs` |
+| Live window control (loopback, token) | `crates/agent/src/live.rs`, `apps/fluidcraft/src/control.rs` |
+| In-app Assistant: ACP client, panel, gate | `crates/agent/src/{acp,assistant}.rs`, `crates/ui-egui/src/assistant.rs` |

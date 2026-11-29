@@ -26,7 +26,7 @@ use fluidcraft_model::document::MAX_FILE_BYTES;
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage:
-  fluidcraft-cli mcp
+  fluidcraft-cli mcp [--window-file FILE]
   fluidcraft-cli examples
   fluidcraft-cli example NAME [-o FILE]
   fluidcraft-cli inspect FILE
@@ -136,7 +136,13 @@ fn main_inner(args: &[String]) -> Result<(), String> {
     match command {
         "mcp" => {
             let stdin = io::stdin();
-            Server::new()
+            // `--window-file F`: the in-app Assistant's bridge, bound to that window endpoint.
+            let mut server = match (rest.first().map(String::as_str), rest.get(1)) {
+                (Some("--window-file"), Some(file)) => Server::bridged(file.into()),
+                (None, _) => Server::new(),
+                _ => return Err(USAGE.into()),
+            };
+            server
                 .serve(BufReader::new(stdin.lock()), io::stdout().lock())
                 .map_err(|e| e.to_string())
         }

@@ -40,6 +40,21 @@ pub fn control_file() -> PathBuf {
     }
 }
 
+/// Where a window's in-app Assistant endpoint leaves its port and token (one per window process,
+/// read only by the MCP server the Assistant's agent starts).
+pub fn assistant_file() -> PathBuf {
+    let file = control_file();
+    let name = file
+        .file_name()
+        .map(|n| {
+            n.to_string_lossy()
+                .replace("fluidcraft-control", "fluidcraft-assistant")
+        })
+        .unwrap_or_else(|| "fluidcraft-assistant.json".into());
+    let name = name.replace(".json", &format!("-{}.json", std::process::id()));
+    file.with_file_name(name)
+}
+
 /// A fresh 256-bit token from the operating system, as hex.
 pub fn generate_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];

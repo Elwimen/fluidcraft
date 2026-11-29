@@ -518,6 +518,23 @@ impl Editor {
         Ok(())
     }
 
+    /// How many steps can be undone: a mark for [`Editor::squash_since`].
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Collapse every step done since the history was `depth` deep into one undo step (an
+    /// agent's message). Does nothing when fewer steps were added, or when the history was
+    /// cleared or trimmed in the meantime (the mark no longer means the same place).
+    pub fn squash_since(&mut self, depth: usize) -> bool {
+        if self.undo.len() <= depth + 1 {
+            return false;
+        }
+        self.undo.truncate(depth + 1);
+        self.merge_key = None;
+        true
+    }
+
     /// Replace the whole document (open file, new circuit). Clears history.
     pub fn replace(&mut self, doc: Document) {
         self.merge_key = None;
@@ -532,6 +549,25 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::{ValveSpec, Ways};
+
+    #[test]
+    fn steps_since_a_mark_squash_into_one_undo() {
+        let mut ed = Editor::default();
+        add(&mut ed, ComponentKind::PressureGauge);
+        let mark = ed.undo_depth();
+        for _ in 0..3 {
+            add(&mut ed, ComponentKind::PressureGauge);
+        }
+        assert!(ed.squash_since(mark));
+        assert_eq!(ed.doc.components.len(), 4);
+        assert!(ed.undo().is_ok());
+        assert_eq!(
+            ed.doc.components.len(),
+            1,
+            "one undo takes back the whole message"
+        );
+        assert!(!ed.squash_since(5), "nothing to squash past the end");
+    }
 
     fn add(ed: &mut Editor, kind: ComponentKind) -> ComponentId {
         match ed.execute(Command::AddComponent {

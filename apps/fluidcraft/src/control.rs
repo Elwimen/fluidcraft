@@ -1,50 +1,68 @@
-//! Agent control of this window: the loopback listener from `fluidcraft_agent::live`, with its
-//! tool calls handed to the window's thread and run there between frames.
+//! Agents in this window: calls arriving on a loopback endpoint (`fluidcraft_agent::live`) are
+//! queued for the window's thread and run there between frames. Two endpoints feed the queue:
+//! "Allow agent control" (an external MCP client attached to the window) and the in-app
+//! Assistant's own, whose calls go through the Assistant's gate.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fluidcraft_agent::live::{ControlServer, Dispatch};
+use fluidcraft_agent::acp::{AcpBackend, Bridge};
+use fluidcraft_agent::assistant::{AgentChoice, Backend};
+use fluidcraft_agent::live::{self, ControlServer, Dispatch};
 use fluidcraft_ui_egui::FluidApp;
 use serde_json::Value;
 
-/// How long a connection waits for the window to run a call (it may be busy or hidden).
+/// How long a connection waits for the window (it may be busy, hidden or asking the user).
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(300);
 
 struct Job {
     tool: String,
     args: Value,
+    /// From the Assistant's endpoint: through its gate.
+    assistant: bool,
     reply: Sender<Result<Value, String>>,
 }
 
-/// The listener and the queue of calls waiting for the window.
-pub struct Control {
-    _server: ControlServer,
+/// The queue between the endpoints' connection threads and the window.
+pub struct Jobs {
+    queue: Arc<Mutex<Sender<Job>>>,
     jobs: Receiver<Job>,
+    ctx: egui::Context,
 }
 
-impl Control {
-    pub fn start(ctx: &egui::Context) -> std::io::Result<Self> {
-        let (queue, jobs) = mpsc::channel::<Job>();
-        let queue = Mutex::new(queue);
-        let ctx = ctx.clone();
-        let dispatch: Dispatch = Arc::new(move |tool, args| {
+impl Jobs {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let (queue, jobs) = mpsc::channel();
+        Self {
+            queue: Arc::new(Mutex::new(queue)),
+            jobs,
+            ctx: ctx.clone(),
+        }
+    }
+
+    /// The dispatcher an endpoint hands its calls to.
+    pub fn dispatch(&self, assistant: bool) -> Dispatch {
+        let queue = self.queue.clone();
+        let ctx = self.ctx.clone();
+        Arc::new(move |tool, args| {
             let (reply, answer) = mpsc::channel();
-            let sent = queue
+            queue
                 .lock()
                 .map_err(|_| "the window is gone".to_string())?
-                .send(Job { tool, args, reply });
-            sent.map_err(|_| "the window is gone".to_string())?;
+                .send(Job {
+                    tool,
+                    args,
+                    assistant,
+                    reply,
+                })
+                .map_err(|_| "the window is gone".to_string())?;
             // Wake the window: it runs the call on its next frame.
             ctx.request_repaint();
             answer
                 .recv_timeout(WINDOW_TIMEOUT)
                 .map_err(|_| "the window did not answer in time".to_string())?
-        });
-        Ok(Self {
-            _server: ControlServer::start(dispatch)?,
-            jobs,
         })
     }
 
@@ -55,8 +73,67 @@ impl Control {
             let Ok(job) = self.jobs.try_recv() else {
                 return;
             };
-            let result = fluid.agent_call(&job.tool, &job.args);
-            let _ = job.reply.send(result);
+            if job.assistant {
+                let reply = job.reply;
+                fluid.assistant_call(
+                    &job.tool,
+                    job.args,
+                    Box::new(move |r| {
+                        let _ = reply.send(r);
+                    }),
+                );
+            } else {
+                let _ = job.reply.send(fluid.agent_call(&job.tool, &job.args));
+            }
         }
     }
+}
+
+/// Listening for an external agent ("Allow agent control").
+pub fn start_control(jobs: &Jobs) -> std::io::Result<ControlServer> {
+    ControlServer::start(jobs.dispatch(false))
+}
+
+/// The CLI that serves the Assistant's agent its MCP tools: next to this program, else on PATH.
+fn cli() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("fluidcraft-cli"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| "fluidcraft-cli".into())
+}
+
+/// The agent's working folder: FluidCraft's own, not the user's files.
+fn agent_folder() -> PathBuf {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir);
+    data.join("fluidcraft").join("agent")
+}
+
+/// Offer the in-app Assistant: the known agents, and how to start one with a bridge to this
+/// window through the Assistant's own endpoint (started on first use, fresh token).
+pub fn offer_assistant(fluid: &mut FluidApp, jobs: &Jobs) {
+    let agents = fluidcraft_agent::assistant::known_agents(fluidcraft_agent::acp::on_path);
+    let dispatch = jobs.dispatch(true);
+    let mut endpoint: Option<ControlServer> = None;
+    fluid.set_assistant(
+        agents,
+        Box::new(move |choice: &AgentChoice| {
+            if endpoint.is_none() {
+                let file = live::assistant_file();
+                endpoint = Some(
+                    ControlServer::start_at(dispatch.clone(), file)
+                        .map_err(|e| format!("the Assistant's endpoint could not start: {e}"))?,
+                );
+            }
+            let bridge = Bridge {
+                cli: cli(),
+                control_file: live::assistant_file(),
+            };
+            let backend = AcpBackend::start(&choice.argv, agent_folder(), bridge)?;
+            Ok(Box::new(backend) as Box<dyn Backend>)
+        }),
+    );
 }

@@ -36,6 +36,9 @@ pub struct Server {
     /// While attached, tools run in the FluidCraft window instead of the headless session.
     #[cfg(not(target_arch = "wasm32"))]
     window: Option<crate::live::Remote>,
+    /// Bridge mode (the in-app Assistant's server): bound to this control file only.
+    #[cfg(not(target_arch = "wasm32"))]
+    bridge: Option<std::path::PathBuf>,
 }
 
 impl Default for Server {
@@ -90,7 +93,29 @@ impl Server {
             initialized: false,
             #[cfg(not(target_arch = "wasm32"))]
             window: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            bridge: None,
         }
+    }
+
+    /// A server whose tools always run in the window behind `control_file` (the in-app
+    /// Assistant's endpoint): no headless circuit, no attaching elsewhere.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bridged(control_file: std::path::PathBuf) -> Self {
+        Self {
+            bridge: Some(control_file),
+            ..Self::new()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bridged_mode(&self) -> bool {
+        self.bridge.is_some()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn bridged_mode(&self) -> bool {
+        false
     }
 
     pub fn session(&mut self) -> &mut Session {
@@ -177,7 +202,9 @@ impl Server {
             "ping" => reply(id, json!({})),
             "tools/list" => {
                 let mut list = tools::definitions();
-                list.extend(window_tools());
+                if !self.bridged_mode() {
+                    list.extend(window_tools());
+                }
                 reply(id, json!({"tools": list}))
             }
             "tools/call" => {
@@ -202,6 +229,19 @@ impl Server {
 
     /// Run a tool: in the attached window, or in the headless session.
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(file) = &self.bridge {
+            if matches!(name, "attach_window" | "detach_window") {
+                return Err(format!("unknown tool {name:?}"));
+            }
+            if self.window.is_none() {
+                self.window = Some(crate::live::Remote::attach_at(file)?);
+            }
+            return match &self.window {
+                Some(remote) => remote.call(name, args),
+                None => Err("the FluidCraft window is not reachable".into()),
+            };
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             match name {
