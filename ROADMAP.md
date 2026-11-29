@@ -70,7 +70,8 @@ modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
       keys in the system keychain, never over plain http to another computer; presets
 - [x] Model picker (endpoint's list), ACP agents' own options (configOptions, legacy
       models / modes), Markdown answers, Attach selection, pop-out window
-- [ ] Streaming answers from endpoints (now one reply per request), images of the sheet
+- [x] Streaming answers from endpoints (server-sent events, both protocols)
+- [ ] Images of the sheet for the model
 
 ## Later (noted 2026-11-28)
 - Electrical extras: rung (current path) numbering, contact tables under coils, proximity

@@ -1,6 +1,7 @@
 //! What the Assistant's model endpoints need from the desktop: HTTPS (ureq over the system's TLS
 //! and certificates, no redirects, bounded replies) and the system keychain for their keys.
 
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
 use fluidcraft_agent::api::Http;
@@ -34,44 +35,80 @@ impl UreqHttp {
         Self { agent }
     }
 
-    fn read(mut response: ureq::http::Response<ureq::Body>) -> Result<Value, String> {
+    /// The endpoint's error message from a failed reply.
+    fn failure(mut response: ureq::http::Response<ureq::Body>) -> String {
         let status = response.status();
-        let body: Value = response
+        let text = response
             .body_mut()
             .with_config()
-            .limit(MAX_REPLY)
-            .read_json()
-            .map_err(|e| format!("HTTP {status}: unreadable reply ({e})"))?;
-        if status.is_success() {
-            Ok(body)
-        } else {
-            let message = body
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| body.to_string());
-            Err(format!("HTTP {status}: {message}"))
-        }
+            .limit(1 << 20)
+            .read_to_string()
+            .unwrap_or_default();
+        let message = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or(text);
+        format!("HTTP {status}: {}", message.trim())
     }
 }
 
 impl Http for UreqHttp {
-    fn post(&self, url: &str, headers: &[(String, String)], body: &Value) -> Result<Value, String> {
-        let mut request = self.agent.post(url);
-        for (k, v) in headers {
-            request = request.header(k.as_str(), v.as_str());
-        }
-        let response = request.send_json(body).map_err(|e| e.to_string())?;
-        Self::read(response)
-    }
-
     fn get(&self, url: &str, headers: &[(String, String)]) -> Result<Value, String> {
         let mut request = self.agent.get(url);
         for (k, v) in headers {
             request = request.header(k.as_str(), v.as_str());
         }
-        let response = request.call().map_err(|e| e.to_string())?;
-        Self::read(response)
+        let mut response = request.call().map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(Self::failure(response));
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(MAX_REPLY)
+            .read_json()
+            .map_err(|e| format!("unreadable reply ({e})"))
+    }
+
+    fn post_stream(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &Value,
+        line: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<(), String> {
+        let mut request = self.agent.post(url).header("accept", "text/event-stream");
+        for (k, v) in headers {
+            request = request.header(k.as_str(), v.as_str());
+        }
+        let response = request.send_json(body).map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(Self::failure(response));
+        }
+        let reader = response
+            .into_body()
+            .into_with_config()
+            .limit(MAX_REPLY)
+            .reader();
+        let mut lines = BufReader::new(reader);
+        let mut buf = String::new();
+        loop {
+            buf.clear();
+            match lines.read_line(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {
+                    if !line(buf.trim_end_matches(['\r', '\n'])) {
+                        // Stopped: dropping the reader closes the connection.
+                        return Ok(());
+                    }
+                }
+                Err(e) => return Err(format!("reading the answer: {e}")),
+            }
+        }
     }
 }
 
