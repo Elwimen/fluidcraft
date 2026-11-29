@@ -23,6 +23,7 @@ mod markdown;
 mod properties_place;
 mod widgets;
 pub use fluidcraft_model::examples;
+mod autoroute;
 mod icons;
 mod panels;
 mod prefs;
@@ -161,6 +162,10 @@ pub struct FluidApp {
     pub(crate) library_query: String,
     /// Where the properties panel is.
     pub(crate) properties_place: properties_place::PropertiesPlace,
+    /// Routes of the lines without waypoints, and the sheet geometry they were made for.
+    pub(crate) routes:
+        std::collections::HashMap<fluidcraft_model::LineId, Vec<fluidcraft_model::Point>>,
+    pub(crate) routes_key: Option<u64>,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -222,6 +227,8 @@ impl FluidApp {
             library_collapsed: std::collections::BTreeSet::new(),
             library_query: String::new(),
             properties_place: properties_place::PropertiesPlace::Right,
+            routes: std::collections::HashMap::new(),
+            routes_key: None,
             pending_copy: None,
         }
     }
@@ -626,6 +633,31 @@ impl FluidApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tidy_lines_drops_hand_routes_in_one_undo_step() {
+        let mut app = FluidApp::new();
+        let ids: Vec<_> = app.editor.doc.lines.iter().map(|l| l.id).collect();
+        assert!(!ids.is_empty());
+        for id in &ids {
+            app.run(Command::SetWaypoints {
+                id: *id,
+                waypoints: vec![fluidcraft_model::Point::new(500.0, 500.0)],
+            });
+        }
+        app.refresh_routes();
+        assert!(app.routes.is_empty(), "hand routes are not auto-routed");
+        app.selection = Selection::None;
+        app.tidy_lines();
+        assert!(app.editor.doc.lines.iter().all(|l| l.waypoints.is_empty()));
+        app.refresh_routes();
+        assert_eq!(app.routes.len(), ids.len(), "all lines routed again");
+        app.undo();
+        assert!(
+            app.editor.doc.lines.iter().all(|l| !l.waypoints.is_empty()),
+            "one undo brings every hand route back"
+        );
+    }
 
     #[test]
     fn select_all_duplicate_undo_and_delete_many() {

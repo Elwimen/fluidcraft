@@ -53,6 +53,36 @@ impl FluidApp {
         self.selection = Selection::of(ids);
     }
 
+    /// Drop the hand routes of the selected lines (a selected line, or every line touching
+    /// a selected component), or of every line when nothing is selected, so the router lays
+    /// them out again. One undo step.
+    pub(crate) fn tidy_lines(&mut self) {
+        let doc = &self.editor.doc;
+        let comps = self.selected_components();
+        let cmds: Vec<Command> = doc
+            .lines
+            .iter()
+            .filter(|l| !l.waypoints.is_empty())
+            .filter(|l| match &self.selection {
+                Selection::None => true,
+                Selection::Line(id) => *id == l.id,
+                _ => comps.contains(&l.a.component) || comps.contains(&l.b.component),
+            })
+            .map(|l| Command::SetWaypoints {
+                id: l.id,
+                waypoints: Vec::new(),
+            })
+            .collect();
+        let n = cmds.len();
+        if n == 0 {
+            self.status = "No hand-routed lines to tidy.".into();
+            return;
+        }
+        if self.run_all(cmds).is_some() {
+            self.status = format!("Re-routed {n} line{}.", if n == 1 { "" } else { "s" });
+        }
+    }
+
     pub(crate) fn select_all(&mut self) {
         self.selection = Selection::of(self.editor.doc.components.iter().map(|c| c.id).collect());
     }

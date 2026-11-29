@@ -39,7 +39,17 @@ enum Hit {
 }
 
 impl FluidApp {
+    /// Re-route the automatic lines when the sheet's geometry changed.
+    pub(crate) fn refresh_routes(&mut self) {
+        let key = crate::autoroute::geometry_key(&self.editor.doc);
+        if self.routes_key != Some(key) {
+            self.routes = crate::autoroute::route_all(&self.editor.doc);
+            self.routes_key = Some(key);
+        }
+    }
+
     pub(crate) fn canvas(&mut self, ui: &mut Ui, theme: &Theme) {
+        self.refresh_routes();
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         if self.fit_pending {
@@ -198,6 +208,19 @@ impl FluidApp {
                 route,
                 to,
             } if *line == l.id => drag_segment(route, *index, *to),
+            // A line to a component being dragged follows it with the quick shape; the
+            // router takes over when it is dropped.
+            Drag::Move { ids, .. }
+                if ids.contains(&l.a.component) || ids.contains(&l.b.component) =>
+            {
+                l.waypoints.clone()
+            }
+            _ if l.waypoints.is_empty() => {
+                if let Some(pts) = self.routes.get(&l.id) {
+                    return Some(pts.clone());
+                }
+                Vec::new()
+            }
             _ => l.waypoints.clone(),
         };
         Some(route(
@@ -250,6 +273,19 @@ impl FluidApp {
                         .map(|l| Command::SetWaypoints {
                             id: l.id,
                             waypoints: l.waypoints.iter().map(|w| w.add(delta)).collect(),
+                        }),
+                );
+                // A hand route with only one end moved would kink: let the router redo it.
+                cmds.extend(
+                    doc.lines
+                        .iter()
+                        .filter(|l| {
+                            !l.waypoints.is_empty()
+                                && ids.contains(&l.a.component) != ids.contains(&l.b.component)
+                        })
+                        .map(|l| Command::SetWaypoints {
+                            id: l.id,
+                            waypoints: Vec::new(),
                         }),
                 );
                 // A lone junction dropped onto a line joins it.

@@ -327,6 +327,7 @@ impl FluidApp {
                     "Arrange",
                     &[
                         ("rotate", "Rotate", "rotate", editing && comps, false),
+                        ("tidy", "Tidy lines", "tidy", editing, false),
                         ("delete", "Delete", "delete", editing && any, false),
                         ("select_all", "Select all", "select_all", editing, false),
                     ],
@@ -944,6 +945,7 @@ impl FluidApp {
             "rotate" if editing => self.rotate_selection(),
             "delete" if editing => self.delete_selection(),
             "select_all" if editing => self.select_all(),
+            "tidy" if editing => self.tidy_lines(),
             "lib_pneumatic" => {
                 self.library_medium = Medium::Pneumatic;
                 self.show_library = true;

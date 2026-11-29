@@ -117,8 +117,12 @@ pub fn drag_segment(pts: &[Point], i: usize, to: Point) -> Vec<Point> {
             }
         }
     }
+    // No repeated points or zero-length jogs left behind.
+    let v = simplify(v);
     let n = v.len();
-    v.get(1..n - 1).map(<[Point]>::to_vec).unwrap_or_default()
+    v.get(1..n.saturating_sub(1))
+        .map(<[Point]>::to_vec)
+        .unwrap_or_default()
 }
 
 /// Index of the segment of `pts` nearest to `p`.
