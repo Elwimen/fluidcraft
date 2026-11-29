@@ -275,7 +275,7 @@ fn window_tools() -> Vec<Value> {
         return Vec::new();
     }
     vec![
-        json!({"name": "attach_window", "description": "Work on the circuit open in the FluidCraft window (it must allow agent control: Settings, Allow agent control). Every tool then acts there, visibly and in its undo history, until detach_window.",
+        json!({"name": "attach_window", "description": "Work on the circuit open in the FluidCraft window (it must allow agent control: View, Allow agent control, or start it with --allow-agents). Every tool then acts there, visibly and in its undo history, until detach_window.",
             "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "detach_window", "description": "Go back to the headless circuit.",
             "inputSchema": {"type": "object", "properties": {}}}),

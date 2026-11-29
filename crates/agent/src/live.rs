@@ -222,7 +222,7 @@ impl Remote {
     pub fn attach_at(path: &std::path::Path) -> Result<Self, String> {
         let not_running = || {
             "no FluidCraft window allows agent control: open FluidCraft and turn on \
-             Settings, Allow agent control"
+             View, Allow agent control (or start it with --allow-agents)"
                 .to_string()
         };
         let meta = std::fs::metadata(path).map_err(|_| not_running())?;

@@ -1,6 +1,6 @@
 //! FluidCraft desktop app: an eframe window around `fluidcraft-ui-egui`, plus native file
 //! dialogs. `fluidcraft [--allow-agents] [circuit.fluidcraft.json]` opens a circuit at startup;
-//! `--allow-agents` lets agents control the window (Settings › Allow agent control).
+//! `--allow-agents` lets agents control the window (View › Allow agent control).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -166,7 +166,7 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    // `--allow-agents` turns agent control on (as Settings does); anything else is a circuit.
+    // `--allow-agents` turns agent control on (as View › Allow agent control does); anything else is a circuit.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let allow_agents = args.iter().any(|a| a == "--allow-agents");
     let start = args
