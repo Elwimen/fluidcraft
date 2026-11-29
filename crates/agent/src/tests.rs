@@ -273,9 +273,17 @@ fn mcp_serve_frames_lines_and_refuses_oversized_ones() {
 #[test]
 fn read_keeps_parts_that_share_a_label_apart() {
     let mut s = Session::new();
-    call(&mut s, "load_example", json!({"name": "Electro-pneumatic start / stop"}));
+    call(
+        &mut s,
+        "load_example",
+        json!({"name": "Electro-pneumatic start / stop"}),
+    );
     call(&mut s, "simulate_start", json!({}));
-    call(&mut s, "operate", json!({"component": "S1", "pressed": true}));
+    call(
+        &mut s,
+        "operate",
+        json!({"component": "S1", "pressed": true}),
+    );
     let out = call(&mut s, "simulate_run", json!({"seconds": 0.3}));
     let states = out["states"].as_object().cloned().unwrap_or_default();
     let k1: Vec<&String> = states.keys().filter(|k| k.starts_with("K1#")).collect();
