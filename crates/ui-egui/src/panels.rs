@@ -27,6 +27,24 @@ pub(crate) const TIPS: [&str; 8] = [
 pub(crate) const MAX_COLLAPSED: usize = 128;
 pub(crate) const MAX_CATEGORY_KEY: usize = 96;
 
+/// Longest library search text kept.
+const MAX_QUERY: usize = 64;
+
+/// Whether a library entry matches a search: every word of `query` appears (ignoring case)
+/// in its name, its category or its component's name. An empty query matches everything.
+pub(crate) fn library_matches(entry: &fluidcraft_model::LibraryEntry, query: &str) -> bool {
+    let haystack = format!(
+        "{} {} {}",
+        entry.name,
+        entry.category,
+        entry.kind.display_name()
+    )
+    .to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| haystack.contains(&word.to_lowercase()))
+}
+
 /// The key a collapsed library category is remembered under.
 pub(crate) fn category_key(medium: fluidcraft_model::Medium, category: &str) -> String {
     let medium = if medium == fluidcraft_model::Medium::Hydraulic {
@@ -63,18 +81,60 @@ impl FluidApp {
                 .weak(),
         );
         ui.add_space(4.0);
+        let entries: Vec<_> = ComponentKind::library_for(self.library_medium)
+            .into_iter()
+            .filter(|e| library_matches(e, &self.library_query))
+            .collect();
+        let searching = !self.library_query.trim().is_empty();
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.library_query)
+                    .hint_text("Search components")
+                    .char_limit(MAX_QUERY)
+                    .desired_width((ui.available_width() - 28.0).max(60.0)),
+            );
+            let (enter, escape) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if field.lost_focus() && enter {
+                // Enter picks the first match for placing.
+                if let Some(first) = entries.first()
+                    && self.sim.is_none()
+                {
+                    self.placing = Some(first.kind.clone());
+                    self.selection = crate::Selection::None;
+                }
+            } else if escape && (field.has_focus() || field.lost_focus()) {
+                self.library_query.clear();
+            }
+            if searching
+                && ui
+                    .small_button("x")
+                    .on_hover_text("Clear the search")
+                    .clicked()
+            {
+                self.library_query.clear();
+            }
+        });
+        if searching && entries.is_empty() {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("No component matches.").weak());
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
-            let entries = ComponentKind::library_for(self.library_medium);
             let mut category = "";
             let mut folded = false;
             for entry in &entries {
                 if entry.category != category {
                     category = entry.category;
                     let key = category_key(self.library_medium, category);
-                    folded = self.library_collapsed.contains(&key);
+                    // While searching every category with a match is open.
+                    folded = !searching && self.library_collapsed.contains(&key);
                     let count = entries.iter().filter(|e| e.category == category).count();
                     ui.add_space(4.0);
-                    if category_header(ui, category, count, folded, theme) {
+                    if category_header(ui, category, count, folded, theme) && !searching {
                         if folded {
                             self.library_collapsed.remove(&key);
                         } else if self.library_collapsed.len() < MAX_COLLAPSED {
@@ -1885,4 +1945,28 @@ fn category_header(ui: &mut Ui, name: &str, count: usize, folded: bool, theme: &
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::library_matches;
+    use fluidcraft_model::ComponentKind;
+
+    #[test]
+    fn search_matches_every_word_in_name_category_or_kind() {
+        let lib = ComponentKind::library();
+        let names = |q: &str| -> Vec<&str> {
+            lib.iter()
+                .filter(|e| library_matches(e, q))
+                .map(|e| e.name)
+                .collect()
+        };
+        assert_eq!(names("").len(), lib.len(), "empty matches everything");
+        assert_eq!(names("   ").len(), lib.len());
+        let prox = names("PROXIMITY optical");
+        assert_eq!(prox, vec!["Proximity sensor (optical)"]);
+        // By category: every analog component.
+        assert!(names("analog").contains(&"PID controller"));
+        assert!(names("no such thing").is_empty());
+    }
 }
