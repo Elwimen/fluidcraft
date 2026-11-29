@@ -17,7 +17,7 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 egui = "=0.37.0"
-eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "persistence"] }
 # SolidCraft's shared UI (MIT OR Apache-2.0), pinned to the revision PCBCraft also builds on.
 # Not solidcraft-look: it carries SolidCraft's brand icon artwork (see ATTRIBUTION.md).
 solidcraft-ui-kit = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "73bdb6cdd39efc3899fb54e7217289a630a89efe" }

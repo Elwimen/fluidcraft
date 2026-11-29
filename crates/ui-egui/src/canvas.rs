@@ -789,7 +789,14 @@ impl FluidApp {
             let is_open = open.get(i).copied().unwrap_or(true);
             if self.sim.is_none() && c.kind != ComponentKind::Junction {
                 let r = (2.2 * pen.zoom).clamp(1.8, 5.0);
-                if is_open {
+                if is_open && c.kind.closed_when_unconnected(i) {
+                    // A plugged pilot port: closed, not open to atmosphere.
+                    pen.painter.rect_filled(
+                        egui::Rect::from_center_size(s, egui::vec2(r * 1.4, r * 1.4)),
+                        0.0,
+                        theme.port,
+                    );
+                } else if is_open {
                     pen.painter
                         .circle_stroke(s, r, Stroke::new(1.0, theme.port_open));
                 } else {

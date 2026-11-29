@@ -191,6 +191,10 @@ mod web {
                 self.title = title;
             }
         }
+
+        fn save(&mut self, storage: &mut dyn eframe::Storage) {
+            storage.set_string(fluidcraft_ui_egui::PREFS_KEY, self.fluid.preferences());
+        }
     }
 
     pub fn start() {
@@ -219,8 +223,14 @@ mod web {
                 .start(
                     canvas,
                     options,
-                    Box::new(|_cc| {
+                    Box::new(|cc| {
                         let mut fluid = FluidApp::new();
+                        if let Some(text) = cc
+                            .storage
+                            .and_then(|s| s.get_string(fluidcraft_ui_egui::PREFS_KEY))
+                        {
+                            fluid.apply_preferences(&text);
+                        }
                         if let Some(s) = storage()
                             && let Ok(Some(text)) = s.get_item(AUTOSAVE_KEY)
                         {
@@ -252,7 +262,7 @@ mod web {
                 match result {
                     Ok(()) => el.remove(),
                     Err(e) => el.set_text_content(Some(&format!(
-                        "FluidCraft failed to start: {}. A browser with WebGL2 is required.",
+                        "FluidCraft failed to start: {}. A browser with WebGPU or WebGL2 is required (try adding ?webgl to the address).",
                         js_error(e)
                     ))),
                 }

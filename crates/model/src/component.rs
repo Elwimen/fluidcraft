@@ -630,6 +630,15 @@ impl ComponentKind {
         }
     }
 
+    /// Port `i` is closed while no line is attached (a pilot port that is plugged, not
+    /// open to atmosphere): the editor does not mark it as an open port.
+    pub fn closed_when_unconnected(&self, i: usize) -> bool {
+        matches!(
+            (self, i),
+            (ComponentKind::PilotRelief { .. }, 1) | (ComponentKind::CounterbalanceValve { .. }, 2)
+        )
+    }
+
     /// Joins an air network to an oil network.
     pub fn is_converter(&self) -> bool {
         self.port_medium(0).is_some()

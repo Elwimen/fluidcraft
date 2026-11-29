@@ -324,14 +324,14 @@ impl FluidApp {
                         (
                             "lib_pneumatic",
                             "Pneumatic",
-                            "library",
+                            "air",
                             true,
                             self.library_medium == Medium::Pneumatic,
                         ),
                         (
                             "lib_hydraulic",
                             "Hydraulic",
-                            "library",
+                            "oil",
                             true,
                             self.library_medium == Medium::Hydraulic,
                         ),
@@ -835,6 +835,7 @@ impl FluidApp {
 
     fn set_dark(&mut self, dark: bool) {
         self.dark = dark;
+        self.theme_chosen = true;
         self.theme_changed = true;
     }
 

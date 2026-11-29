@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use fluidcraft_model::document::MAX_FILE_BYTES;
-use fluidcraft_ui_egui::{FileAction, FluidApp};
+use fluidcraft_ui_egui::{FileAction, FluidApp, PREFS_KEY};
 
 struct App {
     fluid: FluidApp,
@@ -113,6 +113,10 @@ impl eframe::App for App {
             self.title = title;
         }
     }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(PREFS_KEY, self.fluid.preferences());
+    }
 }
 
 fn main() -> eframe::Result {
@@ -128,9 +132,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "FluidCraft",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            let mut fluid = FluidApp::new();
+            if let Some(text) = cc.storage.and_then(|s| s.get_string(PREFS_KEY)) {
+                fluid.apply_preferences(&text);
+            }
             let mut app = App {
-                fluid: FluidApp::new(),
+                fluid,
                 path: None,
                 title: String::new(),
             };

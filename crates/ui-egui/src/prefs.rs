@@ -1,0 +1,98 @@
+//! Preferences the hosts keep between sessions (eframe storage: a file on the desktop,
+//! localStorage in the browser). Stored as JSON; anything unreadable is ignored.
+
+use serde::{Deserialize, Serialize};
+
+use crate::FluidApp;
+
+/// The storage key the hosts save [`FluidApp::preferences`] under.
+pub const PREFS_KEY: &str = "fluidcraft.preferences";
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Prefs {
+    /// `None`: follow the system theme.
+    dark: Option<bool>,
+    show_library: Option<bool>,
+    show_diagram: Option<bool>,
+    show_port_numbers: Option<bool>,
+    sim_speed: Option<f64>,
+}
+
+/// Longest preferences text accepted; anything larger is not ours.
+const MAX_PREFS: usize = 4096;
+
+impl FluidApp {
+    /// The preferences as JSON, for the host to store.
+    pub fn preferences(&self) -> String {
+        let p = Prefs {
+            dark: self.theme_chosen.then_some(self.dark),
+            show_library: Some(self.show_library),
+            show_diagram: Some(self.show_diagram),
+            show_port_numbers: Some(self.show_port_numbers),
+            sim_speed: Some(self.sim_speed),
+        };
+        serde_json::to_string(&p).unwrap_or_default()
+    }
+
+    /// Apply stored preferences. Unknown, malformed or out-of-range values are ignored.
+    pub fn apply_preferences(&mut self, text: &str) {
+        if text.len() > MAX_PREFS {
+            return;
+        }
+        let Ok(p) = serde_json::from_str::<Prefs>(text) else {
+            return;
+        };
+        if let Some(dark) = p.dark {
+            self.dark = dark;
+            self.theme_chosen = true;
+            self.theme_changed = true;
+        }
+        if let Some(v) = p.show_library {
+            self.show_library = v;
+        }
+        if let Some(v) = p.show_diagram {
+            self.show_diagram = v;
+        }
+        if let Some(v) = p.show_port_numbers {
+            self.show_port_numbers = v;
+        }
+        if let Some(v) = p.sim_speed
+            && v.is_finite()
+        {
+            self.sim_speed = v.clamp(0.02, 1.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_round_trip_and_hostile_text_is_ignored() {
+        let mut a = FluidApp::new();
+        a.show_library = false;
+        a.sim_speed = 0.25;
+        a.dark = true;
+        a.theme_chosen = true;
+        let text = a.preferences();
+        let mut b = FluidApp::new();
+        b.apply_preferences(&text);
+        assert!(!b.show_library && b.dark && b.theme_chosen);
+        assert_eq!(b.sim_speed, 0.25);
+
+        let mut c = FluidApp::new();
+        for bad in [
+            "not json",
+            r#"{"sim_speed": 1e308, "dark": "yes"}"#,
+            r#"{"sim_speed": -5}"#,
+        ] {
+            c.apply_preferences(bad);
+        }
+        assert!(c.sim_speed > 0.0 && c.sim_speed <= 1.0);
+        c.apply_preferences(&"x".repeat(MAX_PREFS + 1));
+        // An unchosen theme keeps following the system.
+        assert!(!FluidApp::new().theme_chosen);
+    }
+}

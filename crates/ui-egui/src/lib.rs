@@ -18,6 +18,7 @@ mod edit;
 pub mod examples;
 mod icons;
 mod panels;
+mod prefs;
 mod routing;
 mod symbols;
 mod theme;
@@ -27,6 +28,7 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 use fluidcraft_model::{Command, ComponentId, ComponentKind, Document, Editor, LineId, Point};
 use fluidcraft_sim::Simulation;
 
+pub use prefs::PREFS_KEY;
 pub use theme::Theme;
 use view::View;
 
@@ -127,6 +129,10 @@ pub struct FluidApp {
     pub(crate) show_library: bool,
     /// The kit's fonts, icons and theme are installed in the context.
     installed: bool,
+    /// The theme was chosen by the user (saved), rather than following the system.
+    pub(crate) theme_chosen: bool,
+    /// Simulation speed (fraction of real time) for the next run and the running one.
+    pub(crate) sim_speed: f64,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
     pending_copy: Option<String>,
 }
@@ -172,6 +178,8 @@ impl FluidApp {
             theme_changed: false,
             show_library: true,
             installed: false,
+            theme_chosen: false,
+            sim_speed: 1.0,
             pending_copy: None,
         }
     }
@@ -270,7 +278,7 @@ impl FluidApp {
         self.sim = Some(SimState {
             sim,
             paused: false,
-            speed: 1.0,
+            speed: self.sim_speed,
         });
     }
 
@@ -450,7 +458,9 @@ impl FluidApp {
         let ctx = ui.ctx().clone();
         if !self.installed {
             self.installed = true;
-            self.dark = ctx.system_theme() == Some(egui::Theme::Dark);
+            if !self.theme_chosen {
+                self.dark = ctx.system_theme() == Some(egui::Theme::Dark);
+            }
             chrome::install(&ctx, self.dark);
         } else if self.theme_changed {
             chrome::set_theme(&ctx, self.dark);
@@ -483,6 +493,7 @@ impl FluidApp {
             action = self.pending_action.take();
         }
         if let Some(s) = &mut self.sim {
+            self.sim_speed = s.speed;
             if !s.paused {
                 let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05) as f64;
                 s.sim.advance(dt * s.speed);
