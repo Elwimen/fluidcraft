@@ -163,11 +163,12 @@ pub struct FluidApp {
     /// Where the properties panel is.
     pub(crate) properties_place: properties_place::PropertiesPlace,
     /// Routes of the lines without waypoints, and the sheet geometry they were made for.
+    /// Routes of the lines without waypoints, each with the key of its ends
+    /// (`autoroute::line_key`): a line is routed again only when its own ends change.
     pub(crate) routes:
-        std::collections::HashMap<fluidcraft_model::LineId, Vec<fluidcraft_model::Point>>,
+        std::collections::HashMap<fluidcraft_model::LineId, (u64, Vec<fluidcraft_model::Point>)>,
+    /// The sheet geometry the routes were last checked against.
     pub(crate) routes_key: Option<u64>,
-    /// Moving components re-routes the hand-routed lines attached to them.
-    pub(crate) tidy_lines: bool,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -231,7 +232,6 @@ impl FluidApp {
             properties_place: properties_place::PropertiesPlace::Right,
             routes: std::collections::HashMap::new(),
             routes_key: None,
-            tidy_lines: true,
             pending_copy: None,
         }
     }
@@ -638,78 +638,113 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moving_components_tidies_lines_only_when_tidy_lines_is_on() {
+    fn moving_a_component_stretches_its_lines_and_never_reroutes_them() {
         use fluidcraft_model::Point;
         let mut app = FluidApp::new();
+        app.refresh_routes();
         let line = app.editor.doc.lines.first().cloned().expect("a line");
-        let bend = vec![Point::new(500.0, 500.0)];
-        app.run(Command::SetWaypoints {
-            id: line.id,
-            waypoints: bend.clone(),
-        });
+        let before = app.base_route(&line).expect("a route");
         let delta = Point::new(20.0, 0.0);
-        let one_end = [line.a.component];
-        let both_ends = [line.a.component, line.b.component];
-        let waypoints_of = |cmds: &[Command]| -> Option<Vec<Point>> {
-            cmds.iter().find_map(|c| match c {
-                Command::SetWaypoints { id, waypoints } if *id == line.id => {
-                    Some(waypoints.clone())
-                }
-                _ => None,
-            })
+        let cmds = app.moved_line_commands(&[line.a.component], delta);
+        let Some(Command::SetWaypoints { waypoints, .. }) = cmds
+            .iter()
+            .find(|c| matches!(c, Command::SetWaypoints { id, .. } if *id == line.id))
+        else {
+            panic!("the line is stored stretched: {cmds:?}");
         };
-
-        app.tidy_lines = true;
-        assert_eq!(
-            waypoints_of(&app.moved_line_commands(&one_end, delta)),
-            Some(Vec::new()),
-            "on: one end moved re-routes"
-        );
-        assert_eq!(
-            waypoints_of(&app.moved_line_commands(&both_ends, delta)),
-            Some(Vec::new()),
-            "on: both ends moved re-routes too"
-        );
-
-        app.tidy_lines = false;
-        assert_eq!(
-            waypoints_of(&app.moved_line_commands(&one_end, delta)),
-            None,
-            "off: one end moved keeps the hand route"
-        );
-        assert_eq!(
-            waypoints_of(&app.moved_line_commands(&both_ends, delta)),
-            Some(vec![Point::new(520.0, 500.0)]),
-            "off: both ends moved shifts the hand route along"
-        );
-        // The setting is a preference.
-        let mut b = FluidApp::new();
-        b.apply_preferences(&app.preferences());
-        assert!(!b.tidy_lines);
+        // Stretched from the route it had: everything past the first bend is unchanged.
+        let tail: Vec<Point> = before.iter().skip(2).copied().collect();
+        for p in tail.iter().take(tail.len().saturating_sub(1)) {
+            assert!(waypoints.contains(p), "{p:?} kept in {waypoints:?}");
+        }
+        // Both ends moved: the same shape, shifted.
+        let both = app.moved_line_commands(&[line.a.component, line.b.component], delta);
+        let Some(Command::SetWaypoints { waypoints, .. }) = both
+            .iter()
+            .find(|c| matches!(c, Command::SetWaypoints { id, .. } if *id == line.id))
+        else {
+            panic!("{both:?}");
+        };
+        let shifted: Vec<Point> = crate::routing::as_waypoints(&before)
+            .iter()
+            .map(|p| p.add(delta))
+            .collect();
+        assert_eq!(*waypoints, shifted);
     }
 
     #[test]
-    fn tidy_lines_drops_hand_routes_in_one_undo_step() {
+    fn a_new_line_keeps_its_first_route_in_the_same_undo_step() {
+        let mut app = FluidApp::new();
+        app.refresh_routes();
+        // Two free ports: the supply's and a new gauge's.
+        let gauge = app
+            .editor
+            .execute(Command::AddComponent {
+                kind: fluidcraft_model::ComponentKind::PressureGauge,
+                pos: fluidcraft_model::Point::new(400.0, 0.0),
+                rotation: 0,
+            })
+            .ok()
+            .and_then(|o| match o {
+                fluidcraft_model::command::Outcome::Component(id) => Some(id),
+                _ => None,
+            })
+            .expect("gauge");
+        let lines_before = app.editor.doc.lines.len();
+        let depth = app.editor.undo_depth();
+        let supply = app
+            .editor
+            .doc
+            .components
+            .iter()
+            .find(|c| matches!(c.kind, fluidcraft_model::ComponentKind::AirSupply { .. }))
+            .map(|c| c.id)
+            .expect("supply");
+        app.run(Command::Connect {
+            a: fluidcraft_model::PortRef {
+                component: gauge,
+                port: 0,
+            },
+            b: fluidcraft_model::PortRef {
+                component: supply,
+                port: 0,
+            },
+        });
+        app.refresh_routes();
+        let new = app.editor.doc.lines.last().expect("the new line");
+        assert!(!new.waypoints.is_empty(), "its route is stored");
+        assert_eq!(app.editor.undo_depth(), depth + 1, "in the same step");
+        app.undo();
+        assert_eq!(
+            app.editor.doc.lines.len(),
+            lines_before,
+            "one undo removes it"
+        );
+    }
+
+    #[test]
+    fn tidy_lines_reroutes_in_one_undo_step() {
         let mut app = FluidApp::new();
         let ids: Vec<_> = app.editor.doc.lines.iter().map(|l| l.id).collect();
         assert!(!ids.is_empty());
+        let detour = vec![fluidcraft_model::Point::new(500.0, 500.0)];
         for id in &ids {
             app.run(Command::SetWaypoints {
                 id: *id,
-                waypoints: vec![fluidcraft_model::Point::new(500.0, 500.0)],
+                waypoints: detour.clone(),
             });
         }
         app.refresh_routes();
-        assert!(app.routes.is_empty(), "hand routes are not auto-routed");
         app.selection = Selection::None;
         app.tidy_now();
-        assert!(app.editor.doc.lines.iter().all(|l| l.waypoints.is_empty()));
-        app.refresh_routes();
-        assert_eq!(app.routes.len(), ids.len(), "all lines routed again");
+        assert!(
+            app.editor.doc.lines.iter().all(|l| l.waypoints != detour),
+            "every line re-routed"
+        );
         app.undo();
         assert!(
-            app.editor.doc.lines.iter().all(|l| !l.waypoints.is_empty()),
-            "one undo brings every hand route back"
+            app.editor.doc.lines.iter().all(|l| l.waypoints == detour),
+            "one undo brings every old route back"
         );
     }
 

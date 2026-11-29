@@ -4,7 +4,9 @@ use egui::{Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use fluidcraft_model::{Command, Component, ComponentId, ComponentKind, LineId, Point, PortRef};
 use fluidcraft_sim::PartView;
 
-use crate::routing::{distance_to_polyline, drag_segment, nearest_segment, port_dir, route};
+use crate::routing::{
+    distance_to_polyline, drag_segment, nearest_segment, port_dir, route, stretch,
+};
 use crate::symbols::{self, Pen, bounds};
 use crate::view::Xf;
 use crate::{Drag, FluidApp, Selection, Theme};
@@ -40,11 +42,58 @@ enum Hit {
 
 impl FluidApp {
     /// Re-route the automatic lines when the sheet's geometry changed.
+    /// Route the lines without waypoints whose ends changed (or that are new), keeping every
+    /// other route as it is. A line that appeared through an edit has its route stored at
+    /// once, in the same undo step, so it stays exactly as drawn. Lines of a file just
+    /// opened are only shown, not stored (opening does not change the circuit).
     pub(crate) fn refresh_routes(&mut self) {
-        let key = crate::autoroute::geometry_key(&self.editor.doc);
-        if self.routes_key != Some(key) {
-            self.routes = crate::autoroute::route_all(&self.editor.doc);
-            self.routes_key = Some(key);
+        let doc = &self.editor.doc;
+        let key = crate::autoroute::geometry_key(doc);
+        if self.routes_key == Some(key) {
+            return;
+        }
+        self.routes_key = Some(key);
+        let mut keys = std::collections::HashMap::new();
+        for l in doc.lines.iter().filter(|l| l.waypoints.is_empty()) {
+            if let Some(k) = crate::autoroute::line_key(doc, l) {
+                keys.insert(l.id, k);
+            }
+        }
+        self.routes
+            .retain(|id, (k, _)| keys.get(id).is_some_and(|now| now == k));
+        let todo: Vec<LineId> = keys
+            .keys()
+            .filter(|id| !self.routes.contains_key(id))
+            .copied()
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let fixed = self
+            .routes
+            .iter()
+            .map(|(id, (_, pts))| (*id, pts.clone()))
+            .collect();
+        let found = crate::autoroute::route_lines(doc, &fixed, &todo);
+        let edited = self.editor.undo_depth() > 0 && self.sim.is_none();
+        let mut store = Vec::new();
+        for (id, pts) in found {
+            if edited {
+                store.push(Command::SetWaypoints {
+                    id,
+                    waypoints: crate::routing::as_waypoints(&pts),
+                });
+            }
+            if let Some(k) = keys.get(&id) {
+                self.routes.insert(id, (*k, pts));
+            }
+        }
+        if !store.is_empty() {
+            let depth = self.editor.undo_depth();
+            if self.editor.execute_all(store).is_ok() && depth > 0 {
+                // Part of the edit that made the line.
+                self.editor.squash_since(depth - 1);
+            }
         }
     }
 
@@ -192,71 +241,88 @@ impl FluidApp {
     }
 
     fn line_route(&self, l: &fluidcraft_model::Line) -> Option<Vec<Point>> {
-        let doc = &self.editor.doc;
-        let ca = self.component_at(doc.component(l.a.component)?);
-        let cb = self.component_at(doc.component(l.b.component)?);
-        let waypoints = match &self.drag {
-            // A line between two moving components moves its bends along.
-            Drag::Move { ids, delta, .. }
-                if ids.contains(&l.a.component) && ids.contains(&l.b.component) =>
-            {
-                l.waypoints.iter().map(|w| w.add(*delta)).collect()
-            }
+        match &self.drag {
             Drag::Segment {
                 line,
                 index,
-                route,
+                route: r,
                 to,
-            } if *line == l.id => drag_segment(route, *index, *to),
-            // A line to a component being dragged follows it with the quick shape; the
-            // router takes over when it is dropped.
-            Drag::Move { ids, .. }
-                if ids.contains(&l.a.component) || ids.contains(&l.b.component) =>
-            {
-                l.waypoints.clone()
+            } if *line == l.id => {
+                let doc = &self.editor.doc;
+                let ca = doc.component(l.a.component)?;
+                let cb = doc.component(l.b.component)?;
+                Some(route(
+                    ca.port_position(l.a.port)?,
+                    port_dir(ca, l.a.port),
+                    cb.port_position(l.b.port)?,
+                    port_dir(cb, l.b.port),
+                    &drag_segment(r, *index, *to),
+                ))
             }
-            _ if l.waypoints.is_empty() => {
-                if let Some(pts) = self.routes.get(&l.id) {
-                    return Some(pts.clone());
+            // A line to a component being dragged stretches with it.
+            Drag::Move { ids, delta, .. } => {
+                let base = self.base_route(l)?;
+                let (ma, mb) = (ids.contains(&l.a.component), ids.contains(&l.b.component));
+                if !ma && !mb {
+                    return Some(base);
                 }
-                Vec::new()
+                let doc = &self.editor.doc;
+                let zero = Point::default();
+                Some(stretch(
+                    &base,
+                    if ma { *delta } else { zero },
+                    if mb { *delta } else { zero },
+                    port_dir(doc.component(l.a.component)?, l.a.port),
+                    port_dir(doc.component(l.b.component)?, l.b.port),
+                ))
             }
-            _ => l.waypoints.clone(),
-        };
+            _ => self.base_route(l),
+        }
+    }
+
+    /// A line as it stands in the circuit: its hand route, or the router's.
+    pub(crate) fn base_route(&self, l: &fluidcraft_model::Line) -> Option<Vec<Point>> {
+        if l.waypoints.is_empty()
+            && let Some((_, pts)) = self.routes.get(&l.id)
+        {
+            return Some(pts.clone());
+        }
+        let doc = &self.editor.doc;
+        let ca = doc.component(l.a.component)?;
+        let cb = doc.component(l.b.component)?;
         Some(route(
             ca.port_position(l.a.port)?,
-            port_dir(&ca, l.a.port),
+            port_dir(ca, l.a.port),
             cb.port_position(l.b.port)?,
-            port_dir(&cb, l.b.port),
-            &waypoints,
+            port_dir(cb, l.b.port),
+            &l.waypoints,
         ))
     }
 
-    /// What happens to hand-routed lines when components `ids` move by `delta`. With Tidy
-    /// lines on, every line touching a moved component drops its hand route and the router
-    /// lays it out again. Off, a line moved at both ends keeps its shape and shifts along,
-    /// and a line moved at one end keeps its waypoints.
+    /// The lines touching components `ids`, stretched to follow them as they move by
+    /// `delta` and stored that way: a move never re-routes a line.
     pub(crate) fn moved_line_commands(&self, ids: &[ComponentId], delta: Point) -> Vec<Command> {
-        self.editor
-            .doc
-            .lines
+        let doc = &self.editor.doc;
+        let zero = Point::default();
+        doc.lines
             .iter()
-            .filter(|l| !l.waypoints.is_empty())
             .filter_map(|l| {
-                let (a, b) = (ids.contains(&l.a.component), ids.contains(&l.b.component));
-                if self.tidy_lines && (a || b) {
-                    Some(Command::SetWaypoints {
-                        id: l.id,
-                        waypoints: Vec::new(),
-                    })
-                } else if a && b {
-                    Some(Command::SetWaypoints {
-                        id: l.id,
-                        waypoints: l.waypoints.iter().map(|w| w.add(delta)).collect(),
-                    })
-                } else {
-                    None
+                let (ma, mb) = (ids.contains(&l.a.component), ids.contains(&l.b.component));
+                if !ma && !mb {
+                    return None;
                 }
+                let base = self.base_route(l)?;
+                let pts = stretch(
+                    &base,
+                    if ma { delta } else { zero },
+                    if mb { delta } else { zero },
+                    port_dir(doc.component(l.a.component)?, l.a.port),
+                    port_dir(doc.component(l.b.component)?, l.b.port),
+                );
+                Some(Command::SetWaypoints {
+                    id: l.id,
+                    waypoints: crate::routing::as_waypoints(&pts),
+                })
             })
             .collect()
     }
@@ -342,7 +408,22 @@ impl FluidApp {
                 route,
                 to,
             } => {
-                let waypoints = drag_segment(&route, index, to);
+                // Stored even when the drag straightened it: it stays the user's route.
+                let doc = &self.editor.doc;
+                let full = doc.lines.iter().find(|l| l.id == line).and_then(|l| {
+                    let ca = doc.component(l.a.component)?;
+                    let cb = doc.component(l.b.component)?;
+                    Some(crate::routing::route(
+                        ca.port_position(l.a.port)?,
+                        port_dir(ca, l.a.port),
+                        cb.port_position(l.b.port)?,
+                        port_dir(cb, l.b.port),
+                        &drag_segment(&route, index, to),
+                    ))
+                });
+                let waypoints = full
+                    .map(|r| crate::routing::as_waypoints(&r))
+                    .unwrap_or_else(|| drag_segment(&route, index, to));
                 self.run(Command::SetWaypoints {
                     id: line,
                     waypoints,

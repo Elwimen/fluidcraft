@@ -371,9 +371,33 @@ pub fn geometry_key(doc: &Document) -> u64 {
     h.finish()
 }
 
-/// Route every line without waypoints. Shorter lines go first; each routed line counts as
-/// occupied for the next ones.
-pub fn route_all(doc: &Document) -> HashMap<LineId, Vec<Point>> {
+/// Where a line's two ends are and which way their ports face: its route only has to be
+/// found again when this changes.
+pub fn line_key(doc: &Document, l: &fluidcraft_model::Line) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let ca = doc.component(l.a.component)?;
+    let cb = doc.component(l.b.component)?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in [
+        ca.port_position(l.a.port)?,
+        port_dir(ca, l.a.port),
+        cb.port_position(l.b.port)?,
+        port_dir(cb, l.b.port),
+    ] {
+        p.x.to_bits().hash(&mut h);
+        p.y.to_bits().hash(&mut h);
+    }
+    Some(h.finish())
+}
+
+/// Route the lines in `todo`. Lines with waypoints and the routes in `fixed` (what the
+/// other lines look like now) count as occupied; the new ones go shortest first, each
+/// counting as occupied for the next.
+pub fn route_lines(
+    doc: &Document,
+    fixed: &HashMap<LineId, Vec<Point>>,
+    todo: &[LineId],
+) -> HashMap<LineId, Vec<Point>> {
     let obstacles: Vec<(Point, Point)> = doc
         .components
         .iter()
@@ -398,11 +422,13 @@ pub fn route_all(doc: &Document) -> HashMap<LineId, Vec<Point>> {
             continue;
         };
         let net = nets.get(&l.id).copied().unwrap_or(0);
-        if l.waypoints.is_empty() {
+        if todo.contains(&l.id) {
             let length = (a.x - b.x).abs() + (a.y - b.y).abs();
             auto.push((length, l.id, net, a, da, b, db));
-        } else {
+        } else if !l.waypoints.is_empty() {
             occupied.mark(&simple_route(a, da, b, db, &l.waypoints), net);
+        } else if let Some(pts) = fixed.get(&l.id) {
+            occupied.mark(pts, net);
         }
     }
     auto.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -414,6 +440,18 @@ pub fn route_all(doc: &Document) -> HashMap<LineId, Vec<Point>> {
         out.insert(id, pts);
     }
     out
+}
+
+/// Route every line without waypoints from scratch.
+#[cfg(test)]
+pub fn route_all(doc: &Document) -> HashMap<LineId, Vec<Point>> {
+    let todo: Vec<LineId> = doc
+        .lines
+        .iter()
+        .filter(|l| l.waypoints.is_empty())
+        .map(|l| l.id)
+        .collect();
+    route_lines(doc, &HashMap::new(), &todo)
 }
 
 #[cfg(test)]

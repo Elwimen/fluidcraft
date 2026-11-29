@@ -125,6 +125,105 @@ pub fn drag_segment(pts: &[Point], i: usize, to: Point) -> Vec<Point> {
         .unwrap_or_default()
 }
 
+/// A route after its ends moved by `move_a` and `move_b` (ports facing `dir_a`, `dir_b`),
+/// keeping its shape: moved together it shifts along; with one end moved the segment at
+/// that port slides with it and the next bend follows, so the route stays square. A
+/// straight route whose ends no longer line up gets one jog halfway.
+pub fn stretch(
+    pts: &[Point],
+    move_a: Point,
+    move_b: Point,
+    dir_a: Point,
+    dir_b: Point,
+) -> Vec<Point> {
+    if pts.len() < 2 {
+        return pts.to_vec();
+    }
+    if move_a == move_b {
+        return pts.iter().map(|p| p.add(move_a)).collect();
+    }
+    let zero = Point::default();
+    let mut v = pts.to_vec();
+    if move_a != zero {
+        v = stretch_start(&v, move_a, dir_a);
+    }
+    if move_b != zero {
+        let mut r: Vec<Point> = v.into_iter().rev().collect();
+        r = stretch_start(&r, move_b, dir_b);
+        r.reverse();
+        v = r;
+    }
+    orthogonal(&v)
+}
+
+/// Move the first point of an orthogonal route by `m`, dragging the next bend along.
+fn stretch_start(v: &[Point], m: Point, dir: Point) -> Vec<Point> {
+    let (Some(&a), Some(&p1)) = (v.first(), v.get(1)) else {
+        return v.to_vec();
+    };
+    let a2 = a.add(m);
+    if v.len() == 2 {
+        if a2.x == p1.x || a2.y == p1.y {
+            return vec![a2, p1];
+        }
+        let vertical = if a.x == p1.x && a.y != p1.y {
+            true
+        } else if a.y == p1.y && a.x != p1.x {
+            false
+        } else {
+            dir.x == 0.0
+        };
+        let half = |x: f32, y: f32| ((x + y) / 2.0 / STUB).round() * STUB;
+        return if vertical {
+            let my = half(a2.y, p1.y);
+            vec![a2, Point::new(a2.x, my), Point::new(p1.x, my), p1]
+        } else {
+            let mx = half(a2.x, p1.x);
+            vec![a2, Point::new(mx, a2.y), Point::new(mx, p1.y), p1]
+        };
+    }
+    let vertical_first = if a.x == p1.x && a.y != p1.y {
+        true
+    } else if a.y == p1.y && a.x != p1.x {
+        false
+    } else {
+        dir.x == 0.0
+    };
+    let p1n = if vertical_first {
+        Point::new(a2.x, p1.y)
+    } else {
+        Point::new(p1.x, a2.y)
+    };
+    let mut out = vec![a2];
+    // Moved past the bend: leave the port straight out first instead of doubling back.
+    let d = p1n.sub(a2);
+    if (dir.x != 0.0 || dir.y != 0.0) && d.x * dir.x + d.y * dir.y < 0.0 {
+        out.push(a2.add(Point::new(dir.x * STUB, dir.y * STUB)));
+    }
+    out.push(p1n);
+    out.extend_from_slice(v.get(2..).unwrap_or_default());
+    out
+}
+
+/// The waypoints that store `route` (its inner points). A straight route keeps one point
+/// in the middle, so it stays a hand route rather than going back to the router.
+pub fn as_waypoints(route: &[Point]) -> Vec<Point> {
+    let n = route.len();
+    if n > 2 {
+        return route
+            .get(1..n - 1)
+            .map(<[Point]>::to_vec)
+            .unwrap_or_default();
+    }
+    match route {
+        [a, b] => vec![Point::new(
+            ((a.x + b.x) / 2.0 / STUB).round() * STUB,
+            ((a.y + b.y) / 2.0 / STUB).round() * STUB,
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// Index of the segment of `pts` nearest to `p`.
 pub fn nearest_segment(p: Point, pts: &[Point]) -> Option<usize> {
     pts.windows(2)
@@ -215,6 +314,55 @@ mod tests {
         assert!(r.iter().any(|p| p.x == 30.0), "{r:?}");
         assert_eq!(nearest_segment(Point::new(1.0, 50.0), &straight), Some(0));
         assert!(drag_segment(&[], 3, Point::default()).is_empty());
+    }
+
+    fn square(pts: &[Point]) {
+        for w in pts.windows(2) {
+            assert!(w[0].x == w[1].x || w[0].y == w[1].y, "{pts:?}");
+        }
+    }
+
+    #[test]
+    fn stretching_keeps_the_shape_square_and_the_ends_on_the_ports() {
+        let up = Point::new(0.0, -1.0);
+        let down = Point::new(0.0, 1.0);
+        // An L-ish route: up from (0,100), across, up into (80,0).
+        let r = vec![
+            Point::new(0.0, 100.0),
+            Point::new(0.0, 50.0),
+            Point::new(80.0, 50.0),
+            Point::new(80.0, 0.0),
+        ];
+        // Move the first end sideways: the first segment slides, the bend follows, the
+        // rest is untouched.
+        let s = stretch(&r, Point::new(-30.0, 0.0), Point::default(), up, down);
+        square(&s);
+        assert_eq!(s.first(), Some(&Point::new(-30.0, 100.0)));
+        assert_eq!(s.last(), Some(&Point::new(80.0, 0.0)));
+        assert!(
+            s.contains(&Point::new(-30.0, 50.0)) && s.contains(&Point::new(80.0, 50.0)),
+            "{s:?}"
+        );
+        // Move it up past the bend: it leaves its port straight out first.
+        let s = stretch(&r, Point::new(0.0, -80.0), Point::default(), up, down);
+        square(&s);
+        assert_eq!(s.first(), Some(&Point::new(0.0, 20.0)));
+        // Both ends together: the same shape, shifted.
+        let d = Point::new(10.0, 20.0);
+        let s = stretch(&r, d, d, up, down);
+        assert_eq!(s, r.iter().map(|p| p.add(d)).collect::<Vec<_>>());
+        // A straight line knocked out of line gets one jog halfway.
+        let straight = vec![Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
+        let s = stretch(&straight, Point::new(40.0, 0.0), Point::default(), up, down);
+        square(&s);
+        assert_eq!(s.len(), 4, "{s:?}");
+        assert_eq!(s.first(), Some(&Point::new(40.0, 100.0)));
+        // Still in line: still straight.
+        let s = stretch(&straight, Point::new(0.0, 20.0), Point::default(), up, down);
+        assert_eq!(s.len(), 2);
+        // Stored, a straight route keeps a point so it stays a hand route.
+        assert_eq!(as_waypoints(&straight).len(), 1);
+        assert_eq!(as_waypoints(&r), r[1..3].to_vec());
     }
 
     #[test]

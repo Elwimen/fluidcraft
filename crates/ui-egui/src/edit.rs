@@ -53,31 +53,45 @@ impl FluidApp {
         self.selection = Selection::of(ids);
     }
 
-    /// Drop the hand routes of the selected lines (a selected line, or every line touching
-    /// a selected component), or of every line when nothing is selected, so the router lays
-    /// them out again. One undo step.
+    /// Route the selected lines again (a selected line, or every line touching a selected
+    /// component), or every line when nothing is selected, and store the new routes. The
+    /// one place the router replaces a route that exists. One undo step.
     pub(crate) fn tidy_now(&mut self) {
-        let doc = &self.editor.doc;
         let comps = self.selected_components();
-        let cmds: Vec<Command> = doc
+        let mut doc = self.editor.doc.clone();
+        let todo: Vec<fluidcraft_model::LineId> = doc
             .lines
             .iter()
-            .filter(|l| !l.waypoints.is_empty())
             .filter(|l| match &self.selection {
                 Selection::None => true,
                 Selection::Line(id) => *id == l.id,
                 _ => comps.contains(&l.a.component) || comps.contains(&l.b.component),
             })
-            .map(|l| Command::SetWaypoints {
-                id: l.id,
-                waypoints: Vec::new(),
+            .map(|l| l.id)
+            .collect();
+        if todo.is_empty() {
+            self.status = "No lines to tidy.".into();
+            return;
+        }
+        // The others stay as they are now and count as occupied.
+        let fixed = self
+            .routes
+            .iter()
+            .filter(|(id, _)| !todo.contains(id))
+            .map(|(id, (_, pts))| (*id, pts.clone()))
+            .collect();
+        for l in doc.lines.iter_mut().filter(|l| todo.contains(&l.id)) {
+            l.waypoints.clear();
+        }
+        let routes = crate::autoroute::route_lines(&doc, &fixed, &todo);
+        let cmds: Vec<Command> = routes
+            .iter()
+            .map(|(id, pts)| Command::SetWaypoints {
+                id: *id,
+                waypoints: crate::routing::as_waypoints(pts),
             })
             .collect();
         let n = cmds.len();
-        if n == 0 {
-            self.status = "No hand-routed lines to tidy.".into();
-            return;
-        }
         if self.run_all(cmds).is_some() {
             self.status = format!("Re-routed {n} line{}.", if n == 1 { "" } else { "s" });
         }
