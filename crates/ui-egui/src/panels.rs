@@ -221,8 +221,11 @@ impl FluidApp {
             self.measurements(ui);
             return;
         }
-        ui.heading("Properties");
-        ui.add_space(4.0);
+        // A floating window already carries the title.
+        if self.properties_place != crate::properties_place::PropertiesPlace::Floating {
+            ui.heading("Properties");
+            ui.add_space(4.0);
+        }
         match self.selection.clone() {
             Selection::Component(id) => self.component_properties(ui, id),
             Selection::Many(ids) => {
@@ -314,24 +317,37 @@ impl FluidApp {
             self.selection = Selection::None;
             return;
         };
-        ui.label(egui::RichText::new(c.kind.display_name()).strong());
+        let hydraulic = self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic;
         let mut label = c.label.clone();
-        ui.horizontal(|ui| {
-            ui.label("Label");
-            if ui.text_edit_singleline(&mut label).changed() {
-                let _ = self.editor.execute_merged(
-                    Command::SetLabel {
-                        id,
-                        label: label.clone(),
-                    },
-                    merge_key(id, 0),
+        let mut rotate = false;
+        crate::widgets::card(ui, "", |ui| {
+            // The component as drawn now, large, with its name and label.
+            crate::widgets::picture(ui, &c.kind, 88.0, hydraulic);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(c.kind.display_name()).strong());
+            });
+            ui.horizontal(|ui| {
+                ui.label("Label");
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut label)
+                        .desired_width((ui.available_width() - 40.0).max(40.0)),
                 );
-            }
+                if field.changed() {
+                    let _ = self.editor.execute_merged(
+                        Command::SetLabel {
+                            id,
+                            label: label.clone(),
+                        },
+                        merge_key(id, 0),
+                    );
+                }
+                rotate = ui.button("⟳").on_hover_text("Rotate 90° (R)").clicked();
+            });
         });
-        if ui.button("⟳ Rotate 90°").clicked() {
+        if rotate {
             self.run(Command::RotateComponent { id });
         }
-        ui.separator();
+        ui.add_space(6.0);
         let mut kind = c.kind.clone();
         let marks: Vec<String> = self
             .editor
@@ -369,9 +385,7 @@ impl FluidApp {
             solenoids: &solenoids,
             hydraulic: self.editor.doc.medium == fluidcraft_model::Medium::Hydraulic,
         };
-        let changed = egui::ScrollArea::vertical()
-            .show(ui, |ui| edit_kind(ui, &mut kind, &cx))
-            .inner;
+        let changed = crate::widgets::card(ui, "Parameters", |ui| edit_kind(ui, &mut kind, &cx));
         if changed
             && kind != c.kind
             && let Err(e) = self
@@ -544,17 +558,7 @@ fn number(
     range: std::ops::RangeInclusive<f64>,
     suffix: &str,
 ) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(
-            egui::DragValue::new(v)
-                .range(range)
-                .speed(0.1)
-                .suffix(suffix),
-        )
-        .changed()
-    })
-    .inner
+    crate::widgets::number_row(ui, label, v, range, suffix)
 }
 
 /// What the parameter editor needs to know about the rest of the circuit.
@@ -722,18 +726,10 @@ fn actuator_list(ui: &mut Ui, side: &str, list: &mut Vec<Actuator>, cx: &EditCon
 
 fn valve_editor(ui: &mut Ui, v: &mut ValveSpec, cx: &EditContext) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label("Type");
-        egui::ComboBox::from_id_salt("ways")
-            .selected_text(v.ways.label())
-            .show_ui(ui, |ui| {
-                for w in Ways::ALL {
-                    changed |= ui.selectable_value(&mut v.ways, w, w.label()).changed();
-                }
-            });
-    });
+    let ways: Vec<(Ways, &str)> = Ways::ALL.iter().map(|w| (*w, w.label())).collect();
+    changed |= crate::widgets::choice_row(ui, &mut v.ways, &ways);
     if v.ways.has_normally_open() {
-        changed |= ui.checkbox(&mut v.normally_open, "Normally open").changed();
+        changed |= crate::widgets::toggle(ui, &mut v.normally_open, "Normally open").changed();
     }
     if v.ways == Ways::W53 {
         ui.horizontal(|ui| {
@@ -747,13 +743,22 @@ fn valve_editor(ui: &mut Ui, v: &mut ValveSpec, cx: &EditContext) -> bool {
                 });
         });
     }
+    ui.add_space(6.0);
+    changed |= crate::widgets::card(ui, "Actuators", |ui| {
+        // The valve as it is now; click a side to edit what operates it.
+        let side = crate::widgets::valve_picture(ui, v, cx.hydraulic);
+        hint(ui, "Click a side of the valve to change what operates it.");
+        match side {
+            crate::widgets::ValveSide::Left => {
+                actuator_list(ui, "Left side (switches to a)", &mut v.left, cx)
+            }
+            crate::widgets::ValveSide::Right => {
+                actuator_list(ui, "Right side (switches to b)", &mut v.right, cx)
+            }
+        }
+    });
     ui.add_space(4.0);
-    changed |= actuator_list(ui, "Left side (switches to a)", &mut v.left, cx);
-    ui.add_space(4.0);
-    changed |= actuator_list(ui, "Right side (switches to b)", &mut v.right, cx);
-    ui.add_space(4.0);
-    changed |= ui
-        .checkbox(&mut v.detent, "Detent")
+    changed |= crate::widgets::toggle(ui, &mut v.detent, "Detent")
         .on_hover_text("Manual actuators latch: each click moves the valve and it stays there.")
         .changed();
     ui.add_space(4.0);
@@ -1037,10 +1042,18 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
 }
 
 fn marks_editor(ui: &mut Ui, marks: &mut Vec<Mark>, stroke_mm: f64, cx: &EditContext) -> bool {
-    let mut changed = false;
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Marks").strong())
-        .on_hover_text("Roller valves with the same label switch while the rod is at the mark.");
+    ui.add_space(6.0);
+    crate::widgets::card(ui, "Marks", |ui| marks_list(ui, marks, stroke_mm, cx))
+}
+
+/// The stroke bar with its marks, then one row per mark.
+fn marks_list(ui: &mut Ui, marks: &mut Vec<Mark>, stroke_mm: f64, cx: &EditContext) -> bool {
+    let mut changed = crate::widgets::stroke_bar(ui, marks, stroke_mm, cx.label);
+    hint(
+        ui,
+        "Roller valves, limit switches and sensors with a mark's label switch while the \
+         piston is there.",
+    );
     let mut remove = None;
     for (i, m) in marks.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -1130,7 +1143,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
         } => {
             let mut c = number(ui, "Opening pressure", crack_bar, 0.0..=10.0, " bar");
             c |= number(ui, "Pilot pressure", pilot_bar, 0.2..=12.0, " bar");
-            c |= ui.checkbox(pilot_closes, "Pilot closes it").changed();
+            c |= crate::widgets::toggle(ui, pilot_closes, "Pilot closes it").changed();
             hint(
                 ui,
                 if *pilot_closes {
@@ -1147,10 +1160,13 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             relieving,
         } => {
             let mut c = number(ui, "Set pressure", set_bar, 0.0..=16.0, " bar");
-            c |= ui.checkbox(relieving, "Relieving").changed();
-            c |= ui
-                .checkbox(service_unit, "Air service unit (filter, regulator, gauge)")
-                .changed();
+            c |= crate::widgets::toggle(ui, relieving, "Relieving").changed();
+            c |= crate::widgets::toggle(
+                ui,
+                service_unit,
+                "Air service unit (filter, regulator, gauge)",
+            )
+            .changed();
             hint(
                 ui,
                 "Holds port 2 at the set pressure and vents it if pushed above.",
@@ -1166,7 +1182,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             normally_open,
             opening_pct,
         } => {
-            let mut c = ui.checkbox(normally_open, "Normally open").changed();
+            let mut c = crate::widgets::toggle(ui, normally_open, "Normally open").changed();
             c |= slider_pct(ui, opening_pct, "Throttle opening %");
             hint(
                 ui,
@@ -1234,7 +1250,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             normally_closed,
             threshold_v,
         } => {
-            let mut c = ui.checkbox(normally_closed, "Normally closed").changed();
+            let mut c = crate::widgets::toggle(ui, normally_closed, "Normally closed").changed();
             c |= number(ui, "Switching voltage", threshold_v, -10.0..=10.0, " V");
             hint(
                 ui,
@@ -1274,7 +1290,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             c
         }
         ComponentKind::Drain { automatic } => {
-            let c = ui.checkbox(automatic, "Automatic (float)").changed();
+            let c = crate::widgets::toggle(ui, automatic, "Automatic (float)").changed();
             hint(
                 ui,
                 "Collects condensate at a low point; closed to the air in the simulation.",
@@ -1387,7 +1403,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             normally_closed,
             threshold_bar,
         } => {
-            let mut c = ui.checkbox(normally_closed, "Normally closed").changed();
+            let mut c = crate::widgets::toggle(ui, normally_closed, "Normally closed").changed();
             c |= number(ui, "Switches at vacuum", threshold_bar, 0.01..=0.99, " bar");
             c
         }
@@ -1396,11 +1412,11 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             nozzle,
         } => {
             let mut c = number(ui, "Diameter", diameter_mm, 0.05..=50.0, " mm");
-            c |= ui.checkbox(nozzle, "Nozzle (rounded inlet)").changed();
+            c |= crate::widgets::toggle(ui, nozzle, "Nozzle (rounded inlet)").changed();
             c
         }
         ComponentKind::ShutOffValve { open } => {
-            let c = ui.checkbox(open, "Open at start").changed();
+            let c = crate::widgets::toggle(ui, open, "Open at start").changed();
             hint(ui, "Click it while simulating to open or close it.");
             c
         }
@@ -1414,7 +1430,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
         }
         ComponentKind::PressureControlValve { set_bar, opening } => {
             let mut c = number(ui, "Set pressure", set_bar, 0.0..=16.0, " bar");
-            c |= ui.checkbox(opening, "Opening (sequence) type").changed();
+            c |= crate::widgets::toggle(ui, opening, "Opening (sequence) type").changed();
             hint(
                 ui,
                 if *opening {
@@ -1525,9 +1541,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
         }
         ComponentKind::FlowControlValve { flow_l_min, bypass } => {
             let mut c = number(ui, "Flow", flow_l_min, 0.01..=5000.0, " l/min");
-            c |= ui
-                .checkbox(bypass, "Check valve bypass (free 2 → 1)")
-                .changed();
+            c |= crate::widgets::toggle(ui, bypass, "Check valve bypass (free 2 → 1)").changed();
             hint(
                 ui,
                 "Pressure compensated: holds the flow 1 → 2 whatever the load.",
@@ -1568,7 +1582,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             c
         }
         ComponentKind::StepperModule { start } => {
-            let c = ui.checkbox(start, "Start step (set at power-up)").changed();
+            let c = crate::widgets::toggle(ui, start, "Start step (set at power-up)").changed();
             hint(
                 ui,
                 "Sets when Yn (previous step) and X (its condition) are on; reset by Zn \
@@ -1698,8 +1712,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
             c |= number(ui, "Spring force", spring_n, 0.0..=10_000.0, " N");
-            c |= ui
-                .checkbox(spring_extends, "Spring extends (air at B retracts)")
+            c |= crate::widgets::toggle(ui, spring_extends, "Spring extends (air at B retracts)")
                 .changed();
             c |= cylinder_options(ui, options, *stroke_mm);
             c |= marks_editor(ui, marks, *stroke_mm, cx);
@@ -1720,11 +1733,8 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             c |= number(ui, "Rod", rod_mm, 1.0..=max_rod, " mm");
             c |= number(ui, "Stroke", stroke_mm, 1.0..=3000.0, " mm");
             c |= number(ui, "Moving load", load_kg, 0.0..=10_000.0, " kg");
-            c |= ui
-                .checkbox(through_rod, "Through rod (equal areas)")
-                .changed();
-            c |= ui
-                .checkbox(rodless, "Rodless (linear drive with carriage)")
+            c |= crate::widgets::toggle(ui, through_rod, "Through rod (equal areas)").changed();
+            c |= crate::widgets::toggle(ui, rodless, "Rodless (linear drive with carriage)")
                 .changed();
             c |= cylinder_options(ui, options, *stroke_mm);
             c |= marks_editor(ui, marks, *stroke_mm, cx);
@@ -1795,7 +1805,8 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             normally_closed,
             operation,
         } => {
-            let mut changed = ui.checkbox(normally_closed, "Normally closed").changed();
+            let mut changed =
+                crate::widgets::toggle(ui, normally_closed, "Normally closed").changed();
             ui.horizontal(|ui| {
                 ui.label("Operated by");
                 egui::ComboBox::from_id_salt("contact_op")
@@ -1846,7 +1857,7 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             normally_closed,
             threshold_bar,
         } => {
-            let mut c = ui.checkbox(normally_closed, "Normally closed").changed();
+            let mut c = crate::widgets::toggle(ui, normally_closed, "Normally closed").changed();
             c |= number(ui, "Switching pressure", threshold_bar, 0.05..=16.0, " bar");
             c
         }

@@ -20,6 +20,8 @@ mod edit;
 mod glyphs;
 mod library_place;
 mod markdown;
+mod properties_place;
+mod widgets;
 pub use fluidcraft_model::examples;
 mod icons;
 mod panels;
@@ -157,6 +159,8 @@ pub struct FluidApp {
     pub(crate) library_collapsed: std::collections::BTreeSet<String>,
     /// Search text of the side or floating library (not saved).
     pub(crate) library_query: String,
+    /// Where the properties panel is.
+    pub(crate) properties_place: properties_place::PropertiesPlace,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -217,6 +221,7 @@ impl FluidApp {
             library_gallery: None,
             library_collapsed: std::collections::BTreeSet::new(),
             library_query: String::new(),
+            properties_place: properties_place::PropertiesPlace::Right,
             pending_copy: None,
         }
     }
@@ -537,6 +542,7 @@ impl FluidApp {
         }
         self.assistant_window(&ctx);
         self.floating_library(&ctx, &theme);
+        self.floating_properties(&ctx);
         self.library_gallery_popup(&ctx, &theme);
         if self.integrated_titlebar {
             // Without OS decorations the window's edges resize it.
@@ -600,14 +606,20 @@ impl FluidApp {
                 .inner_margin(margin);
             container.show_edge(ui, panel, frame, |ui| self.assistant_panel(ui));
         }
+        let (edge, side) = match self.properties_place {
+            properties_place::PropertiesPlace::Right => (kit::Edge::Right, kit::frame::Side::Right),
+            properties_place::PropertiesPlace::Left => (kit::Edge::Left, kit::frame::Side::Left),
+            properties_place::PropertiesPlace::Floating => return,
+        };
         let panel = container
-            .edge("properties", kit::Edge::Right)
-            .default_size(260.0)
+            .edge("properties", edge)
+            .default_size(280.0)
+            .min_size(240.0)
             .resizable(true);
-        let frame = container
-            .frame(&ctx, t.panel, kit::frame::Side::Right)
-            .inner_margin(margin);
-        container.show_edge(ui, panel, frame, |ui| self.properties(ui));
+        let frame = container.frame(&ctx, t.panel, side).inner_margin(margin);
+        container.show_edge(ui, panel, frame, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.properties(ui));
+        });
     }
 }
 

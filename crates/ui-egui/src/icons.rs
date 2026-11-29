@@ -138,6 +138,7 @@ const MASTERS: &[(&str, &str, &str)] = &[
     solid!("oil", "M32 18L44 40L20 40Z", "M32 8A24 24 0 1 0 32.01 8"),
     // Where the library is: docked at the side, floating, at the top.
     master!("dock_side", "M8 12L56 12L56 52L8 52ZM22 12L22 52"),
+    master!("dock_right", "M8 12L56 12L56 52L8 52ZM42 12L42 52"),
     master!(
         "dock_float",
         "M8 12L56 12L56 52L8 52ZM18 22L38 22L38 44L18 44Z"

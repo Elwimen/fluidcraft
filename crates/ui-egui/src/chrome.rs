@@ -443,6 +443,19 @@ impl FluidApp {
                     ],
                 ),
                 group(
+                    "properties_place",
+                    "Properties place",
+                    &crate::properties_place::PropertiesPlace::ALL.map(|p| {
+                        (
+                            p.action(),
+                            p.label(),
+                            p.icon(),
+                            true,
+                            self.properties_place == p,
+                        )
+                    }),
+                ),
+                group(
                     "appearance",
                     "Appearance",
                     &[(
@@ -865,6 +878,19 @@ impl FluidApp {
                         Some(self.library_place == place),
                     ));
                 }
+                rows.push(MenuRow::Sep);
+                for place in crate::properties_place::PropertiesPlace::ALL {
+                    rows.push(with(
+                        item(
+                            place.action(),
+                            &format!("Properties: {}", place.label()),
+                            "settings",
+                        ),
+                        "",
+                        true,
+                        Some(self.properties_place == place),
+                    ));
+                }
                 if self.agent_control_available {
                     rows.push(MenuRow::Sep);
                     rows.push(with(
@@ -949,6 +975,11 @@ impl FluidApp {
             }
             "library_top" => self.set_library_place(crate::library_place::LibraryPlace::Top),
             "assistant" => self.toggle_assistant(),
+            a if crate::properties_place::PropertiesPlace::from_action(a).is_some() => {
+                if let Some(p) = crate::properties_place::PropertiesPlace::from_action(a) {
+                    self.properties_place = p;
+                }
+            }
             "theme" => self.set_dark(!self.dark),
             "agent_control" => {
                 self.agent_control = !self.agent_control;

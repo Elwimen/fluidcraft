@@ -23,6 +23,7 @@ struct Prefs {
     endpoints: Option<Vec<fluidcraft_agent::assistant::Endpoint>>,
     library_place: Option<crate::library_place::LibraryPlace>,
     library_collapsed: Option<Vec<String>>,
+    properties_place: Option<crate::properties_place::PropertiesPlace>,
 }
 
 /// Longest preferences text accepted; anything larger is not ours.
@@ -42,6 +43,7 @@ impl FluidApp {
             endpoints: Some(self.assistant.endpoints.clone()),
             library_place: Some(self.library_place),
             library_collapsed: Some(self.library_collapsed.iter().cloned().collect()),
+            properties_place: Some(self.properties_place),
         };
         serde_json::to_string(&p).unwrap_or_default()
     }
@@ -81,6 +83,9 @@ impl FluidApp {
                 self.ribbon_tab = crate::chrome::Tab::Components;
             }
         }
+        if let Some(place) = p.properties_place {
+            self.properties_place = place;
+        }
         if let Some(list) = p.library_collapsed {
             self.library_collapsed = list
                 .into_iter()
@@ -114,6 +119,7 @@ mod tests {
         a.library_place = crate::library_place::LibraryPlace::Floating;
         a.sim_speed = 0.25;
         a.library_collapsed.insert("pneumatic/Valves".into());
+        a.properties_place = crate::properties_place::PropertiesPlace::Floating;
         a.dark = true;
         a.theme_chosen = true;
         let text = a.preferences();
@@ -126,6 +132,10 @@ mod tests {
         );
         assert_eq!(b.sim_speed, 0.25);
         assert!(b.library_collapsed.contains("pneumatic/Valves"));
+        assert_eq!(
+            b.properties_place,
+            crate::properties_place::PropertiesPlace::Floating
+        );
 
         let mut top = FluidApp::new();
         top.set_library_place(crate::library_place::LibraryPlace::Top);
