@@ -18,6 +18,7 @@ mod chrome;
 mod diagram;
 mod edit;
 mod glyphs;
+mod library_place;
 mod markdown;
 pub use fluidcraft_model::examples;
 mod icons;
@@ -147,6 +148,9 @@ pub struct FluidApp {
     pub(crate) agent_control_this_run: bool,
     /// The app bar is the window's title bar (no OS decorations; desktop).
     pub(crate) integrated_titlebar: bool,
+    /// Where the component library is, and its open category gallery (top).
+    pub(crate) library_place: library_place::LibraryPlace,
+    pub(crate) library_gallery: Option<library_place::Gallery>,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -202,6 +206,8 @@ impl FluidApp {
             agent_control_this_run: false,
             integrated_titlebar: false,
             assistant: assistant::Assistant::default(),
+            library_place: library_place::LibraryPlace::Side,
+            library_gallery: None,
             pending_copy: None,
         }
     }
@@ -521,6 +527,8 @@ impl FluidApp {
             action = Some(a);
         }
         self.assistant_window(&ctx);
+        self.floating_library(&ctx, &theme);
+        self.library_gallery_popup(&ctx, &theme);
         if self.integrated_titlebar {
             // Without OS decorations the window's edges resize it.
             solidcraft_ui_kit::window_chrome::resize_zones(ui);
@@ -562,7 +570,7 @@ impl FluidApp {
                 .inner_margin(margin);
             container.show_edge(ui, panel, frame, |ui| self.diagram(ui, theme));
         }
-        if self.show_library {
+        if self.show_library && self.library_place == library_place::LibraryPlace::Side {
             let panel = container
                 .edge("library", kit::Edge::Left)
                 .default_size(230.0)

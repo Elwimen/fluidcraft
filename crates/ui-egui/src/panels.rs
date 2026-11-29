@@ -27,7 +27,10 @@ impl FluidApp {
     pub(crate) fn library(&mut self, ui: &mut Ui, theme: &Theme) {
         use fluidcraft_model::Medium;
         use solidcraft_ui_kit as kit;
-        ui.heading("Library");
+        // A floating window already carries the title.
+        if self.library_place != crate::library_place::LibraryPlace::Floating {
+            ui.heading("Library");
+        }
         let media = [Medium::Pneumatic, Medium::Hydraulic];
         let mut chosen = usize::from(self.library_medium == Medium::Hydraulic);
         if kit::segmented(
@@ -46,7 +49,6 @@ impl FluidApp {
                 .weak(),
         );
         ui.add_space(4.0);
-        let editing = self.sim.is_none();
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut category = "";
             for entry in ComponentKind::library_for(self.library_medium) {
@@ -55,42 +57,58 @@ impl FluidApp {
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(category).strong());
                 }
-                let active = self.placing.as_ref() == Some(&entry.kind);
-                let (rect, response) = ui
-                    .allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click_and_drag());
-                let painter = ui.painter_at(rect);
-                if active || response.hovered() {
-                    let fill = if active {
-                        theme.selected.gamma_multiply(0.25)
-                    } else {
-                        ui.visuals().widgets.hovered.weak_bg_fill
-                    };
-                    painter.rect_filled(rect, 4.0, fill);
-                }
-                let icon = egui::Rect::from_min_size(rect.min, vec2(72.0, rect.height()));
-                let color = if editing {
-                    theme.symbol
-                } else {
-                    theme.symbol_dim
-                };
-                symbols::preview(&painter, icon, &entry.kind, color, hydraulic);
-                painter.text(
-                    icon.right_center() + vec2(6.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    entry.name,
-                    egui::FontId::proportional(12.5),
-                    if editing { theme.text } else { theme.text_dim },
-                );
-                if editing && (response.clicked() || response.drag_started()) {
-                    self.placing = if active && response.clicked() {
-                        None
-                    } else {
-                        Some(entry.kind.clone())
-                    };
-                    self.selection = Selection::None;
-                }
+                let width = ui.available_width();
+                self.library_tile(ui, &entry, width, hydraulic, theme);
             }
         });
+    }
+
+    /// One component in a library list or gallery: its symbol and name; click or drag to
+    /// place it.
+    pub(crate) fn library_tile(
+        &mut self,
+        ui: &mut Ui,
+        entry: &fluidcraft_model::LibraryEntry,
+        width: f32,
+        hydraulic: bool,
+        theme: &Theme,
+    ) -> bool {
+        let editing = self.sim.is_none();
+        let active = self.placing.as_ref() == Some(&entry.kind);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 46.0), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        if active || response.hovered() {
+            let fill = if active {
+                theme.selected.gamma_multiply(0.25)
+            } else {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            };
+            painter.rect_filled(rect, 4.0, fill);
+        }
+        let icon = egui::Rect::from_min_size(rect.min, vec2(72.0, rect.height()));
+        let color = if editing {
+            theme.symbol
+        } else {
+            theme.symbol_dim
+        };
+        symbols::preview(&painter, icon, &entry.kind, color, hydraulic);
+        painter.text(
+            icon.right_center() + vec2(6.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            entry.name,
+            egui::FontId::proportional(12.5),
+            if editing { theme.text } else { theme.text_dim },
+        );
+        let picked = editing && (response.clicked() || response.drag_started());
+        if picked {
+            self.placing = if active && response.clicked() {
+                None
+            } else {
+                Some(entry.kind.clone())
+            };
+            self.selection = Selection::None;
+        }
+        picked
     }
 
     pub(crate) fn properties(&mut self, ui: &mut Ui) {

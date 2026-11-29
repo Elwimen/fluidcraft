@@ -27,16 +27,17 @@ const PLEX_MONO: &[u8] = include_bytes!("../fonts/ibm-plex-mono/IBMPlexMono-Regu
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Circuit,
+    /// The component library, when it is at the top.
+    Components,
     Simulate,
     View,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Circuit, Tab::Simulate, Tab::View];
-
     fn id(self) -> &'static str {
         match self {
             Tab::Circuit => "circuit",
+            Tab::Components => "components",
             Tab::Simulate => "simulate",
             Tab::View => "view",
         }
@@ -45,6 +46,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Circuit => "Circuit",
+            Tab::Components => "Components",
             Tab::Simulate => "Simulate",
             Tab::View => "View",
         }
@@ -53,6 +55,7 @@ impl Tab {
     fn ramp(self) -> AccentRamp {
         match self {
             Tab::Circuit => AccentRamp::Main,
+            Tab::Components => AccentRamp::Surface,
             Tab::Simulate => AccentRamp::Render,
             Tab::View => AccentRamp::Sheet,
         }
@@ -258,6 +261,16 @@ fn group(key: &'static str, label: &'static str, cmds: &[Cmd]) -> ribbon::Group<
 }
 
 impl FluidApp {
+    /// The ribbon's tabs: Components only while the library is at the top.
+    pub(crate) fn ribbon_tabs(&self) -> Vec<Tab> {
+        let mut tabs = vec![Tab::Circuit];
+        if self.library_place == crate::library_place::LibraryPlace::Top {
+            tabs.push(Tab::Components);
+        }
+        tabs.extend([Tab::Simulate, Tab::View]);
+        tabs
+    }
+
     /// The groups of the selected ribbon tab, enabled for the current state.
     fn ribbon_groups(&self) -> Vec<ribbon::Group<'static>> {
         let editing = self.sim.is_none();
@@ -339,6 +352,8 @@ impl FluidApp {
                     ],
                 ),
             ],
+            // The Components tab draws its own row (library_place.rs).
+            Tab::Components => Vec::new(),
             Tab::Simulate => vec![
                 group(
                     "run",
@@ -390,6 +405,33 @@ impl FluidApp {
                             "assistant",
                             self.assistant.available(),
                             self.assistant.open,
+                        ),
+                    ],
+                ),
+                group(
+                    "library_place",
+                    "Library place",
+                    &[
+                        (
+                            "library_side",
+                            "Side",
+                            "dock_side",
+                            true,
+                            self.library_place == crate::library_place::LibraryPlace::Side,
+                        ),
+                        (
+                            "library_floating",
+                            "Floating",
+                            "dock_float",
+                            true,
+                            self.library_place == crate::library_place::LibraryPlace::Floating,
+                        ),
+                        (
+                            "library_top",
+                            "Top",
+                            "dock_top",
+                            true,
+                            self.library_place == crate::library_place::LibraryPlace::Top,
                         ),
                     ],
                 ),
@@ -572,7 +614,12 @@ impl FluidApp {
         let t = Tokens::get();
         let frame = container.frame(&ctx, t.toolbar, kit::frame::Side::Left);
         let groups = self.ribbon_groups();
+        let visible = self.ribbon_tabs();
+        if !visible.contains(&self.ribbon_tab) {
+            self.ribbon_tab = Tab::Circuit;
+        }
         let active = self.ribbon_tab;
+        let theme = crate::Theme::new(self.dark);
         let accent = TabAccent::for_ramp(&t, active.ramp());
         let (tabs_out, row_out) = container
             .show_edge(ui, panel, frame, |ui| {
@@ -583,7 +630,7 @@ impl FluidApp {
                 );
                 let row = Rect::from_min_max(pos2(whole.left(), tab_row.bottom()), whole.max);
                 let tabs = ribbon::Tabs {
-                    tabs: Tab::ALL
+                    tabs: visible
                         .iter()
                         .map(|tab| ribbon::Tab {
                             id: tab.id(),
@@ -612,19 +659,24 @@ impl FluidApp {
                     more_tip: "More",
                     handles: RIBBON_HANDLES,
                 };
-                let row_out = ribbon::show(ui, &data, row, &mut |_, _| false);
+                let row_out = if active == Tab::Components {
+                    self.library_strip(ui, row, &theme);
+                    None
+                } else {
+                    Some(ribbon::show(ui, &data, row, &mut |_, _| false))
+                };
                 (tabs_out, row_out)
             })
             .inner;
         for a in tabs_out.actions {
             if let ribbon::TabAction::Select { index, .. } = a
-                && let Some(tab) = Tab::ALL.get(index)
+                && let Some(tab) = visible.get(index)
             {
                 self.ribbon_tab = *tab;
             }
         }
         let mut action = None;
-        for a in row_out.actions {
+        for a in row_out.map(|o| o.actions).unwrap_or_default() {
             if let ribbon::Action::Run { id, .. } = a {
                 action = self.run_command(&id).or(action);
             }
@@ -784,6 +836,22 @@ impl FluidApp {
                         Some(self.show_diagram),
                     ),
                 ];
+                rows.push(MenuRow::Sep);
+                for (id, place) in [
+                    ("library_side", crate::library_place::LibraryPlace::Side),
+                    (
+                        "library_floating",
+                        crate::library_place::LibraryPlace::Floating,
+                    ),
+                    ("library_top", crate::library_place::LibraryPlace::Top),
+                ] {
+                    rows.push(with(
+                        item(id, &format!("Library: {}", place.label()), "library"),
+                        "",
+                        true,
+                        Some(self.library_place == place),
+                    ));
+                }
                 if self.agent_control_available {
                     rows.push(MenuRow::Sep);
                     rows.push(with(
@@ -861,6 +929,11 @@ impl FluidApp {
             "ports" => self.show_port_numbers = !self.show_port_numbers,
             "diagram" => self.show_diagram = !self.show_diagram,
             "library_panel" => self.show_library = !self.show_library,
+            "library_side" => self.set_library_place(crate::library_place::LibraryPlace::Side),
+            "library_floating" => {
+                self.set_library_place(crate::library_place::LibraryPlace::Floating);
+            }
+            "library_top" => self.set_library_place(crate::library_place::LibraryPlace::Top),
             "assistant" => self.toggle_assistant(),
             "theme" => self.set_dark(!self.dark),
             "agent_control" => {

@@ -20,6 +20,7 @@ struct Prefs {
     agent_control: Option<bool>,
     /// The Assistant's model endpoints (their keys are in the system keychain, not here).
     endpoints: Option<Vec<fluidcraft_agent::assistant::Endpoint>>,
+    library_place: Option<crate::library_place::LibraryPlace>,
 }
 
 /// Longest preferences text accepted; anything larger is not ours.
@@ -36,6 +37,7 @@ impl FluidApp {
             sim_speed: Some(self.sim_speed),
             agent_control: Some(self.agent_control),
             endpoints: Some(self.assistant.endpoints.clone()),
+            library_place: Some(self.library_place),
         };
         serde_json::to_string(&p).unwrap_or_default()
     }
@@ -65,6 +67,10 @@ impl FluidApp {
         if let Some(v) = p.agent_control {
             self.agent_control = v;
         }
+        if let Some(place) = p.library_place {
+            // Only where it is: whether it is shown is its own preference.
+            self.library_place = place;
+        }
         if let Some(list) = p.endpoints {
             self.assistant.endpoints = list
                 .into_iter()
@@ -88,6 +94,7 @@ mod tests {
     fn preferences_round_trip_and_hostile_text_is_ignored() {
         let mut a = FluidApp::new();
         a.show_library = false;
+        a.library_place = crate::library_place::LibraryPlace::Floating;
         a.sim_speed = 0.25;
         a.dark = true;
         a.theme_chosen = true;
@@ -95,6 +102,10 @@ mod tests {
         let mut b = FluidApp::new();
         b.apply_preferences(&text);
         assert!(!b.show_library && b.dark && b.theme_chosen);
+        assert_eq!(
+            b.library_place,
+            crate::library_place::LibraryPlace::Floating
+        );
         assert_eq!(b.sim_speed, 0.25);
 
         let mut c = FluidApp::new();
