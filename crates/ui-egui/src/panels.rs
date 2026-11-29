@@ -23,6 +23,20 @@ pub(crate) const TIPS: [&str; 8] = [
     "F5 starts the simulation; click pushbuttons and levers to operate valves.",
 ];
 
+/// Most collapsed library categories kept, and the longest key accepted (from preferences).
+pub(crate) const MAX_COLLAPSED: usize = 128;
+pub(crate) const MAX_CATEGORY_KEY: usize = 96;
+
+/// The key a collapsed library category is remembered under.
+pub(crate) fn category_key(medium: fluidcraft_model::Medium, category: &str) -> String {
+    let medium = if medium == fluidcraft_model::Medium::Hydraulic {
+        "hydraulic"
+    } else {
+        "pneumatic"
+    };
+    format!("{medium}/{category}")
+}
+
 impl FluidApp {
     pub(crate) fn library(&mut self, ui: &mut Ui, theme: &Theme) {
         use fluidcraft_model::Medium;
@@ -50,15 +64,30 @@ impl FluidApp {
         );
         ui.add_space(4.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
+            let entries = ComponentKind::library_for(self.library_medium);
             let mut category = "";
-            for entry in ComponentKind::library_for(self.library_medium) {
+            let mut folded = false;
+            for entry in &entries {
                 if entry.category != category {
                     category = entry.category;
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(category).strong());
+                    let key = category_key(self.library_medium, category);
+                    folded = self.library_collapsed.contains(&key);
+                    let count = entries.iter().filter(|e| e.category == category).count();
+                    ui.add_space(4.0);
+                    if category_header(ui, category, count, folded, theme) {
+                        if folded {
+                            self.library_collapsed.remove(&key);
+                        } else if self.library_collapsed.len() < MAX_COLLAPSED {
+                            self.library_collapsed.insert(key);
+                        }
+                        folded = !folded;
+                    }
+                }
+                if folded {
+                    continue;
                 }
                 let width = ui.available_width();
-                self.library_tile(ui, &entry, width, hydraulic, theme);
+                self.library_tile(ui, entry, width, hydraulic, theme);
             }
         });
     }
@@ -1540,4 +1569,53 @@ fn pump_settings(
         c |= number(ui, "Compensator", compensator_bar, 5.0..=700.0, " bar");
     }
     c
+}
+
+/// A library category's heading: a chevron, its name, and how many components it holds
+/// while folded. Returns true when clicked.
+fn category_header(ui: &mut Ui, name: &str, count: usize, folded: bool, theme: &Theme) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    let painter = ui.painter_at(rect);
+    if response.hovered() {
+        painter.rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    // The chevron: pointing right when folded, down when open.
+    let c = egui::pos2(rect.left() + 9.0, rect.center().y);
+    let points = if folded {
+        vec![
+            c + vec2(-2.5, -4.5),
+            c + vec2(3.5, 0.0),
+            c + vec2(-2.5, 4.5),
+        ]
+    } else {
+        vec![
+            c + vec2(-4.5, -2.5),
+            c + vec2(4.5, -2.5),
+            c + vec2(0.0, 3.5),
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        theme.text_dim,
+        egui::Stroke::NONE,
+    ));
+    painter.text(
+        egui::pos2(rect.left() + 20.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(13.0),
+        theme.text,
+    );
+    if folded {
+        painter.text(
+            egui::pos2(rect.right() - 6.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            count.to_string(),
+            egui::FontId::proportional(11.5),
+            theme.text_dim,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }

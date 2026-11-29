@@ -21,6 +21,7 @@ struct Prefs {
     /// The Assistant's model endpoints (their keys are in the system keychain, not here).
     endpoints: Option<Vec<fluidcraft_agent::assistant::Endpoint>>,
     library_place: Option<crate::library_place::LibraryPlace>,
+    library_collapsed: Option<Vec<String>>,
 }
 
 /// Longest preferences text accepted; anything larger is not ours.
@@ -38,6 +39,7 @@ impl FluidApp {
             agent_control: Some(self.agent_control),
             endpoints: Some(self.assistant.endpoints.clone()),
             library_place: Some(self.library_place),
+            library_collapsed: Some(self.library_collapsed.iter().cloned().collect()),
         };
         serde_json::to_string(&p).unwrap_or_default()
     }
@@ -74,6 +76,13 @@ impl FluidApp {
                 self.ribbon_tab = crate::chrome::Tab::Components;
             }
         }
+        if let Some(list) = p.library_collapsed {
+            self.library_collapsed = list
+                .into_iter()
+                .filter(|k| !k.is_empty() && k.len() <= crate::panels::MAX_CATEGORY_KEY)
+                .take(crate::panels::MAX_COLLAPSED)
+                .collect();
+        }
         if let Some(list) = p.endpoints {
             self.assistant.endpoints = list
                 .into_iter()
@@ -99,6 +108,7 @@ mod tests {
         a.show_library = false;
         a.library_place = crate::library_place::LibraryPlace::Floating;
         a.sim_speed = 0.25;
+        a.library_collapsed.insert("pneumatic/Valves".into());
         a.dark = true;
         a.theme_chosen = true;
         let text = a.preferences();
@@ -110,6 +120,7 @@ mod tests {
             crate::library_place::LibraryPlace::Floating
         );
         assert_eq!(b.sim_speed, 0.25);
+        assert!(b.library_collapsed.contains("pneumatic/Valves"));
 
         let mut top = FluidApp::new();
         top.set_library_place(crate::library_place::LibraryPlace::Top);

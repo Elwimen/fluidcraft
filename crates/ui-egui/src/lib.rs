@@ -151,6 +151,8 @@ pub struct FluidApp {
     /// Where the component library is, and its open category gallery (top).
     pub(crate) library_place: library_place::LibraryPlace,
     pub(crate) library_gallery: Option<library_place::Gallery>,
+    /// Library categories folded away in the side or floating list, as `medium/category`.
+    pub(crate) library_collapsed: std::collections::BTreeSet<String>,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -208,6 +210,7 @@ impl FluidApp {
             assistant: assistant::Assistant::default(),
             library_place: library_place::LibraryPlace::Side,
             library_gallery: None,
+            library_collapsed: std::collections::BTreeSet::new(),
             pending_copy: None,
         }
     }
