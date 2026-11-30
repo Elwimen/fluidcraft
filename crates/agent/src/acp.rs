@@ -620,12 +620,17 @@ impl Backend for AcpBackend {
     fn shutdown(&mut self) {
         #[cfg(unix)]
         {
-            // The whole process group: the agent and anything it started.
-            let _ = Command::new("kill")
-                .args(["-TERM", &format!("-{}", self.child.id())])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            // The whole process group (the agent started it as its leader): the agent and
+            // anything it started. Through the system call: an external `kill` program can
+            // misread a negative group id and signal its own group instead.
+            if let Ok(id) = i32::try_from(self.child.id())
+                && id > 1
+            {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(id),
+                    nix::sys::signal::Signal::SIGTERM,
+                );
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();

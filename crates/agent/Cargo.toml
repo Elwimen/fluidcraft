@@ -15,5 +15,10 @@ serde.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.4"
 
+# Stopping an agent's whole process group (killpg), without an external `kill` program:
+# those differ (procps 3.3 turns `kill -TERM -<pgid>` into a signal to its own group).
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+
 [lints]
 workspace = true
