@@ -47,7 +47,8 @@ Web build: `cd apps/fluidcraft-web && ~/.cargo/bin/trunk serve` (Rust Trunk, ins
 come first on `PATH`). Output for hosting: `trunk build --release` → `dist/web/`.
 
 ## Observing the reference apps
-`original/` (gitignored, never committed) holds the user's own reference simulator installers.
+`original/` (gitignored, never committed) holds installers of a classic educational simulator
+that the user owns. Never name that product in tracked files (code, docs, commits).
 Allowed: run them under Wine and record behaviour (what happens, timings, UI flow) in
 `observe/` (gitignored) as our own notes and screenshots. A light look at the binaries
 and data files is allowed **only** when behaviour cannot be reproduced by observation, and

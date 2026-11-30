@@ -86,7 +86,7 @@ modulus), turbulent orifice flow with a laminar region, pumps as flow sources.
       regulator take a U input; example: closed-loop position control
 
 ## Later (noted 2026-11-28)
-- Compare timings and behaviour against a reference simulator under Wine (behaviour only).
+- Compare timings and behaviour against a reference simulator (behaviour only).
 - Adiabatic option for air (stiffer cushions, temperature effects).
 
 ## M4: agents (done)
