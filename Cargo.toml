@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/model", "crates/sim", "crates/agent", "crates/ui-egui", "apps/fluidcraft", "apps/fluidcraft-cli", "apps/fluidcraft-web"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.90"
