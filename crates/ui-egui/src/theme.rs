@@ -41,6 +41,17 @@ impl Theme {
         theme
     }
 
+    /// For paper: the light sheet colours on white, with fixed text colours (the UI kit's
+    /// may be the dark theme's).
+    pub fn print() -> Self {
+        let mut theme = Self::circuit(false);
+        theme.sheet = Color32::WHITE;
+        theme.text = Color32::from_rgb(0x1e, 0x23, 0x2a);
+        theme.text_dim = Color32::from_rgb(0x55, 0x5f, 0x6b);
+        theme.warn = Color32::from_rgb(0xb0, 0x4a, 0x10);
+        theme
+    }
+
     fn circuit(dark: bool) -> Self {
         if dark {
             Self {

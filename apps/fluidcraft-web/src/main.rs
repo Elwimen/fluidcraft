@@ -118,6 +118,22 @@ mod web {
         Ok(())
     }
 
+    /// Open `html` in a new tab. False when the browser refused (a pop-up blocker).
+    fn open_tab(html: &str) -> Result<bool, String> {
+        let window = web_sys::window().ok_or("no window")?;
+        let parts = js_sys::Array::of1(&JsValue::from_str(html));
+        let options = web_sys::BlobPropertyBag::new();
+        options.set_type("text/html");
+        let blob =
+            web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).map_err(js_error)?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)?;
+        // The tab still needs the page: the URL is not revoked here.
+        let opened = window
+            .open_with_url_and_target(&url, "_blank")
+            .map_err(js_error)?;
+        Ok(opened.is_some())
+    }
+
     fn file_name(fluid: &FluidApp) -> String {
         match fluid.doc_name() {
             Some(n) if n.ends_with(".json") => n.to_string(),
@@ -168,6 +184,20 @@ mod web {
                     match download(&name, &json, "application/json") {
                         Ok(()) => self.fluid.mark_saved(name),
                         Err(e) => self.fluid.set_status(format!("Cannot save: {e}")),
+                    }
+                }
+                Some(FileAction::Print { file_name, html }) => {
+                    // A new tab with the page (it opens the print dialog itself); where the
+                    // browser blocks the tab, the page is downloaded instead.
+                    match open_tab(&html) {
+                        Ok(true) => {}
+                        Ok(false) => match download(&file_name, &html, "text/html") {
+                            Ok(()) => self
+                                .fluid
+                                .set_status(format!("Downloaded {file_name}: open it to print.")),
+                            Err(e) => self.fluid.set_status(format!("Cannot print: {e}")),
+                        },
+                        Err(e) => self.fluid.set_status(format!("Cannot print: {e}")),
                     }
                 }
                 Some(FileAction::Export { file_name, text }) => {

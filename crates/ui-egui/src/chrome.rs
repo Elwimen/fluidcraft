@@ -784,6 +784,8 @@ impl FluidApp {
                     None,
                 ),
                 MenuRow::Sep,
+                with(item("print", "Print…", "print"), "Ctrl+P", true, None),
+                MenuRow::Sep,
                 item("examples_menu", "Examples…", "examples"),
             ],
             "examples" => {
@@ -888,6 +890,7 @@ impl FluidApp {
         let editing = self.sim.is_none();
         match id {
             "new" if editing => self.new_circuit(),
+            "print" => self.print_open = true,
             "open" => return Some(FileAction::Open),
             "save" => return self.save_action(false),
             "save_as" => return self.save_action(true),

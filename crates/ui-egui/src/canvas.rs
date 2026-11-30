@@ -33,7 +33,7 @@ pub(crate) fn port_label(
 const PICK_PX: f32 = 7.0;
 
 #[derive(Clone, Copy, Debug)]
-enum Hit {
+pub(crate) enum Hit {
     Port(PortRef),
     Component(ComponentId),
     Line(LineId),
@@ -802,7 +802,7 @@ impl FluidApp {
         best.map(|(_, id, at)| (id, at))
     }
 
-    fn draw_lines(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme, hit: Hit) {
+    pub(crate) fn draw_lines(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme, hit: Hit) {
         for l in &self.editor.doc.lines {
             let Some(pts) = self.line_route(l) else {
                 continue;
@@ -843,7 +843,13 @@ impl FluidApp {
         }
     }
 
-    fn draw_components(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme, hit: Hit) {
+    pub(crate) fn draw_components(
+        &self,
+        painter: &egui::Painter,
+        xf: &Xf,
+        theme: &Theme,
+        hit: Hit,
+    ) {
         let doc = &self.editor.doc;
         // Air or oil per component: the running simulation's view, or worked out afresh.
         let worked_out;
@@ -920,7 +926,7 @@ impl FluidApp {
 
     /// Ladder diagram annotations: current-path numbers above the diagram and, below it,
     /// a table under each relay or counter coil of the paths holding its NO and NC contacts.
-    fn draw_current_paths(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme) {
+    pub(crate) fn draw_current_paths(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme) {
         let cp = fluidcraft_model::electric::CurrentPaths::of(&self.editor.doc);
         if cp.paths.is_empty() {
             return;
@@ -981,7 +987,7 @@ impl FluidApp {
             };
             let s = pen.origin + vec2(p.x - c.pos.x, p.y - c.pos.y) * pen.zoom;
             let is_open = open.get(i).copied().unwrap_or(true);
-            if self.sim.is_none() && c.kind != ComponentKind::Junction {
+            if self.sim.is_none() && !self.printing && c.kind != ComponentKind::Junction {
                 let r = (2.2 * pen.zoom).clamp(1.8, 5.0);
                 if is_open && c.kind.closed_when_unconnected(i) {
                     // A plugged pilot port: closed, not open to atmosphere.

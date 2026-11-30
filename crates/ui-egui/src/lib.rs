@@ -20,6 +20,7 @@ mod edit;
 mod glyphs;
 mod library_place;
 mod markdown;
+mod print;
 mod properties_place;
 mod widgets;
 pub use fluidcraft_model::examples;
@@ -54,6 +55,11 @@ pub enum FileAction {
     Export {
         file_name: String,
         text: String,
+    },
+    /// Open this page for printing (it calls the browser's print dialog itself).
+    Print {
+        file_name: String,
+        html: String,
     },
 }
 
@@ -169,6 +175,10 @@ pub struct FluidApp {
         std::collections::HashMap<fluidcraft_model::LineId, (u64, Vec<fluidcraft_model::Point>)>,
     /// The sheet geometry the routes were last checked against.
     pub(crate) routes_key: Option<u64>,
+    /// Drawing for the printout: no editing marks.
+    pub(crate) printing: bool,
+    pub(crate) print_open: bool,
+    pub(crate) print_options: print::PrintOptions,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -232,6 +242,9 @@ impl FluidApp {
             properties_place: properties_place::PropertiesPlace::Right,
             routes: std::collections::HashMap::new(),
             routes_key: None,
+            printing: false,
+            print_open: false,
+            print_options: print::PrintOptions::default(),
             pending_copy: None,
         }
     }
@@ -368,6 +381,9 @@ impl FluidApp {
             } else {
                 None
             };
+            if i.consume_shortcut(&cmd(Key::P)) {
+                self.print_open = true;
+            }
             (save, i.consume_shortcut(&cmd(Key::O)))
         });
         if open {
@@ -551,6 +567,9 @@ impl FluidApp {
             ctx.request_repaint();
         }
         if let Some(a) = self.menus(&ctx) {
+            action = Some(a);
+        }
+        if let Some(a) = self.print_dialog(&ctx) {
             action = Some(a);
         }
         self.assistant_window(&ctx);

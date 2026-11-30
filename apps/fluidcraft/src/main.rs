@@ -86,6 +86,18 @@ impl App {
                         .set_status(format!("Cannot export {}: {e}", path.display())),
                 }
             }
+            FileAction::Print { file_name, html } => {
+                // A page in the temporary folder, opened in the default browser; it brings
+                // up the print dialog itself.
+                let path = std::env::temp_dir().join(&file_name);
+                let result = std::fs::write(&path, html)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| open_in_browser(&path));
+                if let Err(e) = result {
+                    self.fluid
+                        .set_status(format!("Cannot open the print page: {e}"));
+                }
+            }
             FileAction::Save { json, ask_path } => {
                 let target = match (&self.path, ask_path) {
                     (Some(p), false) => Some(p.clone()),
@@ -201,4 +213,18 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Open a local file with the system's default program (the browser for a page).
+fn open_in_browser(path: &std::path::Path) -> Result<(), String> {
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    cmd.arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }

@@ -115,6 +115,10 @@ const MASTERS: &[(&str, &str, &str)] = &[
         "duplicate",
         "M10 10L36 10L36 36L10 36ZM28 28L54 28L54 54L28 54ZM41 35L41 47M35 41L47 41"
     ),
+    master!(
+        "print",
+        "M18 26L18 8L46 8L46 26M12 26L52 26L52 46L12 46ZM18 38L46 38L46 56L18 56Z"
+    ),
     master!("select_all", "M10 10L54 10L54 54L10 54ZM20 32L28 40L44 24"),
     // View.
     master!(
