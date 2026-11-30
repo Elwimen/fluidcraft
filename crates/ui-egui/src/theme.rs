@@ -16,6 +16,9 @@ pub struct Theme {
     pub line_live: Color32,
     /// Lines under vacuum.
     pub line_vacuum: Color32,
+    /// Oil lines: at rest, and at full pressure (amber-brown, apart from air's blue-grey).
+    pub line_oil: Color32,
+    pub line_oil_live: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     pub warn: Color32,
@@ -66,6 +69,8 @@ impl Theme {
                 line_idle: Color32::from_rgb(0x6c, 0x7a, 0x8a),
                 line_live: Color32::from_rgb(0x4e, 0xa1, 0xff),
                 line_vacuum: Color32::from_rgb(0x3f, 0xc1, 0x8c),
+                line_oil: Color32::from_rgb(0xb0, 0x86, 0x4a),
+                line_oil_live: Color32::from_rgb(0xff, 0x8a, 0x3d),
                 text: Color32::from_rgb(0xd8, 0xdc, 0xe2),
                 text_dim: Color32::from_rgb(0x8a, 0x93, 0x9e),
                 warn: Color32::from_rgb(0xf0, 0x8a, 0x4b),
@@ -88,6 +93,8 @@ impl Theme {
                 line_idle: Color32::from_rgb(0x7d, 0x93, 0xab),
                 line_live: Color32::from_rgb(0x15, 0x5e, 0xc8),
                 line_vacuum: Color32::from_rgb(0x0f, 0x8a, 0x5a),
+                line_oil: Color32::from_rgb(0x9a, 0x6b, 0x2f),
+                line_oil_live: Color32::from_rgb(0xc8, 0x4e, 0x0c),
                 text: Color32::from_rgb(0x1e, 0x23, 0x2a),
                 text_dim: Color32::from_rgb(0x6b, 0x74, 0x80),
                 warn: Color32::from_rgb(0xb3, 0x4d, 0x00),
@@ -102,6 +109,20 @@ impl Theme {
 
     /// Line colour for a gauge pressure in bar: idle at 0, full live colour from `full` bar
     /// (6 for air, 100 for oil).
+    /// A line's colour at rest: air blue-grey, oil amber-brown.
+    pub fn line_rest(&self, oil: bool) -> Color32 {
+        if oil { self.line_oil } else { self.line_idle }
+    }
+
+    /// An oil line's colour at `bar` of `full` pressure.
+    pub fn oil_pressure(&self, bar: f64, full: f64) -> Color32 {
+        if bar < 0.5 {
+            return self.line_oil;
+        }
+        let t = (0.35 + 0.65 * (bar / full.max(1.0))).clamp(0.0, 1.0) as f32;
+        lerp(self.line_oil, self.line_oil_live, t)
+    }
+
     pub fn pressure(&self, bar: f64, full: f64) -> Color32 {
         if bar < -0.05 {
             // Vacuum: towards the vacuum colour as it deepens to -0.9 bar.

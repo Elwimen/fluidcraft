@@ -1,8 +1,10 @@
 //! Which medium (air or oil) every fluid port carries.
 //!
 //! A circuit may hold air and oil networks side by side, joined only by converters (air-oil
-//! tank, pressure intensifier). Ports joined by lines, and the fluid ports of one component,
-//! carry the same medium; such a group is an island. An island is oil when it holds an oil
+//! tank, pressure intensifier) and by air-piloted valves (a directional valve's pilot ports
+//! are islands of their own). Ports joined by lines, and the other fluid ports of one
+//! component, carry the same medium; such a group is an island. The editor refuses an edit
+//! that would put air and oil in one island (`Document::apply`). An island is oil when it holds an oil
 //! part (pump, tank …) or the oil side of a converter, air when it holds an air part
 //! (supply, silencer …). An island with neither follows the rest of the circuit: oil when
 //! every decided island is oil, air otherwise. Only a circuit with no decided island at all
@@ -107,10 +109,15 @@ impl Document {
                 union(&mut parent, a, b);
             }
         }
-        // A component's fluid ports share its medium, except across a converter.
+        // A component's fluid ports share its medium, except across a converter, and a
+        // directional valve's pilot ports, which may be the other medium (air-piloted
+        // hydraulic valves).
         for c in &self.components {
             let mut first: [Option<usize>; 2] = [None, None];
             for i in 0..c.kind.ports().len() {
+                if c.kind.pilot_port_of_its_own(i) {
+                    continue;
+                }
                 let Some(&k) = index.get(&PortRef {
                     component: c.id,
                     port: i,
@@ -282,13 +289,94 @@ mod tests {
     }
 
     #[test]
-    fn air_wired_into_oil_is_a_conflict() {
+    fn air_wired_into_oil_is_refused_and_an_old_mixed_file_still_reported() {
         let mut ed = Editor::default();
         let supply = add(&mut ed, ComponentKind::supply(6.0));
         let pump = add(&mut ed, ComponentKind::pump(10.0, false, 0.0));
-        wire(&mut ed, supply, 0, pump, 0);
-        let m = ed.doc.media();
+        let lines = ed.doc.lines.len();
+        let r = ed.execute(Command::Connect {
+            a: PortRef {
+                component: supply,
+                port: 0,
+            },
+            b: PortRef {
+                component: pump,
+                port: 0,
+            },
+        });
+        assert!(matches!(r, Err(crate::ModelError::MixedMedia)), "{r:?}");
+        assert_eq!(ed.doc.lines.len(), lines, "nothing changed");
+        // Through an undecided valve as well: air in one end, oil out of the other.
+        let valve = add(
+            &mut ed,
+            ComponentKind::Valve(ValveSpec::push_button(Ways::W32)),
+        );
+        wire(&mut ed, supply, 0, valve, 0);
+        let r = ed.execute(Command::Connect {
+            a: PortRef {
+                component: valve,
+                port: 1,
+            },
+            b: PortRef {
+                component: pump,
+                port: 0,
+            },
+        });
+        assert!(matches!(r, Err(crate::ModelError::MixedMedia)), "{r:?}");
+        // A file that already mixes them (written before the guard) still opens and is
+        // reported; oil wins.
+        let mut doc = ed.doc.clone();
+        doc.lines.push(crate::Line {
+            id: crate::LineId(9_999),
+            a: PortRef {
+                component: supply,
+                port: 0,
+            },
+            b: PortRef {
+                component: pump,
+                port: 0,
+            },
+            waypoints: Vec::new(),
+        });
+        let m = doc.media();
         assert!(m.conflicts.contains(&supply) && m.conflicts.contains(&pump));
         assert!(m.is_oil(supply), "oil wins");
+    }
+
+    #[test]
+    fn air_pilots_may_switch_an_oil_valve() {
+        let mut ed = Editor::default();
+        let unit = add(
+            &mut ed,
+            ComponentKind::PowerUnit {
+                flow_l_min: 10.0,
+                max_bar: 100.0,
+            },
+        );
+        let valve = add(&mut ed, ComponentKind::Valve(ValveSpec::pilot(Ways::W32)));
+        let pilot_port = ed
+            .doc
+            .component(valve)
+            .and_then(|c| {
+                c.kind
+                    .ports()
+                    .iter()
+                    .position(|d| d.role == crate::PortRole::Pilot)
+            })
+            .expect("a pilot port");
+        wire(&mut ed, unit, 0, valve, 0); // oil into port 1
+        let supply = add(&mut ed, ComponentKind::supply(6.0));
+        wire(&mut ed, supply, 0, valve, pilot_port); // air on the pilot: allowed
+        let m = ed.doc.media();
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert!(m.is_oil(valve), "the valve itself is oil");
+        assert_eq!(
+            m.of_port(PortRef {
+                component: valve,
+                port: pilot_port
+            }),
+            Some(Medium::Pneumatic),
+            "its pilot is air"
+        );
     }
 }

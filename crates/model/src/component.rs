@@ -757,6 +757,25 @@ impl ComponentKind {
         }
     }
 
+    /// Port `i` is a network of its own as far as air and oil go: the pilot ports of a
+    /// directional valve, so air pilots can switch an oil valve (and oil pilots an air one).
+    pub fn pilot_port_of_its_own(&self, i: usize) -> bool {
+        let pilot = |spec: &crate::ValveSpec| {
+            spec.ports()
+                .get(i)
+                .is_some_and(|d| d.role == PortRole::Pilot)
+        };
+        match self {
+            ComponentKind::Valve(spec) => pilot(spec),
+            // The drive's outside ports are its valve's 1, 3, 5 and pilots.
+            ComponentKind::ValveDrive { .. } => self
+                .ports()
+                .get(i)
+                .is_some_and(|d| d.role == PortRole::Pilot),
+            _ => false,
+        }
+    }
+
     /// Port `i` is closed while no line is attached (a pilot port that is plugged, not
     /// open to atmosphere): the editor does not mark it as an open port.
     pub fn closed_when_unconnected(&self, i: usize) -> bool {

@@ -744,7 +744,10 @@ impl FluidApp {
     }
 
     /// Colour and width of a line: air lines by pressure, wires red while at +24 V.
-    fn line_style(&self, a: PortRef, b: PortRef, theme: &Theme) -> (egui::Color32, f32) {
+    /// Colour and width of a line: air lines blue-grey, oil lines amber-brown and a little
+    /// heavier, both shading towards their pressure colour while simulating; wires red at
+    /// +24 V. `oil` is the line's medium while editing (the simulation knows it itself).
+    fn line_style(&self, a: PortRef, b: PortRef, oil: bool, theme: &Theme) -> (egui::Color32, f32) {
         let electric = [a, b].iter().any(|p| {
             self.editor.doc.component(p.component).is_some_and(|c| {
                 c.kind.ports().get(p.port).is_some_and(|d| {
@@ -761,14 +764,21 @@ impl FluidApp {
                 Some(false) => (theme.wire_idle, 1.2),
                 None => {
                     let bar = s.sim.port_bar(a);
-                    let full = if s.sim.port_is_oil(a) { 100.0 } else { 6.0 };
-                    (
-                        theme.pressure(bar, full),
-                        if bar.abs() > 0.05 { 2.4 } else { 1.4 },
-                    )
+                    if s.sim.port_is_oil(a) {
+                        (
+                            theme.oil_pressure(bar, 100.0),
+                            if bar.abs() > 0.5 { 2.8 } else { 1.8 },
+                        )
+                    } else {
+                        (
+                            theme.pressure(bar, 6.0),
+                            if bar.abs() > 0.05 { 2.4 } else { 1.4 },
+                        )
+                    }
                 }
             },
             None if electric => (theme.wire_idle, 1.2),
+            None if oil => (theme.line_oil, 1.8),
             None => (theme.line_idle, 1.4),
         }
     }
@@ -803,12 +813,15 @@ impl FluidApp {
     }
 
     pub(crate) fn draw_lines(&self, painter: &egui::Painter, xf: &Xf, theme: &Theme, hit: Hit) {
+        // Air or oil per port, for the lines' colours while editing.
+        let media = self.editor.doc.media();
+        let oil = |p: PortRef| media.of_port(p) == Some(fluidcraft_model::Medium::Hydraulic);
         for l in &self.editor.doc.lines {
             let Some(pts) = self.line_route(l) else {
                 continue;
             };
             let screen: Vec<Pos2> = pts.iter().map(|p| xf.to_screen(*p)).collect();
-            let (color, width) = self.line_style(l.a, l.b, theme);
+            let (color, width) = self.line_style(l.a, l.b, oil(l.a) || oil(l.b), theme);
             let selected = self.selection == Selection::Line(l.id);
             let hovered = matches!(hit, Hit::Line(id) if id == l.id) && self.sim.is_none();
             if selected || hovered {
@@ -837,7 +850,7 @@ impl FluidApp {
             if n >= 2
                 && let Some(s) = self.port_screen(xf, p)
             {
-                let (color, _) = self.line_style(p, p, theme);
+                let (color, _) = self.line_style(p, p, oil(p), theme);
                 painter.circle_filled(s, (2.6 * xf.zoom).clamp(2.0, 6.0), color);
             }
         }
@@ -1061,11 +1074,39 @@ impl FluidApp {
                 },
                 _ => h,
             };
+            // Would this line put air and oil together? Try it on a copy of the circuit.
+            let trial = match hit {
+                Hit::Port(p) if p != *from => Some(Command::Connect { a: *from, b: p }),
+                Hit::Line(_) => self
+                    .line_point(xf.to_sheet(h), tol, None)
+                    .map(|(line, at)| Command::SplitLine {
+                        line,
+                        at,
+                        connect: Some(*from),
+                    }),
+                _ => None,
+            };
+            let mixes = trial.is_some_and(|cmd| {
+                matches!(
+                    self.editor.doc.clone().apply(cmd),
+                    Err(fluidcraft_model::ModelError::MixedMedia)
+                )
+            });
+            let color = if mixes { theme.warn } else { theme.hover };
             let corner = pos2(a.x, end.y);
             painter.add(egui::Shape::line(
                 vec![a, corner, end],
-                Stroke::new(1.5, theme.hover),
+                Stroke::new(1.5, color),
             ));
+            if mixes {
+                painter.text(
+                    end + vec2(10.0, -10.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    "air and oil do not mix here",
+                    egui::FontId::proportional(11.0),
+                    theme.warn,
+                );
+            }
         }
         if let (Some(kind), Some(h)) = (&self.placing, hover) {
             let pos = xf.to_sheet(h).snapped();

@@ -175,7 +175,34 @@ pub enum Outcome {
 
 impl Document {
     /// Apply one command in place. On error the document is unchanged.
+    ///
+    /// Commands that join networks (a line, a split, a junction dropped onto a line, a paste)
+    /// are refused when they would put air and oil in one network: only converters (air-oil
+    /// tank, pressure intensifier) and air-piloted valves join the two (see [`crate::Media`]).
+    /// A circuit that already mixes them stays as it is and is not made worse.
     pub fn apply(&mut self, cmd: Command) -> Result<Outcome, ModelError> {
+        let joins = matches!(
+            cmd,
+            Command::Connect { .. }
+                | Command::SplitLine { .. }
+                | Command::InsertIntoLine { .. }
+                | Command::Paste { .. }
+        );
+        if !joins {
+            return self.apply_unchecked(cmd);
+        }
+        let before: std::collections::HashSet<ComponentId> =
+            self.media().conflicts.into_iter().collect();
+        let snapshot = self.clone();
+        let out = self.apply_unchecked(cmd)?;
+        if self.media().conflicts.iter().any(|c| !before.contains(c)) {
+            *self = snapshot;
+            return Err(ModelError::MixedMedia);
+        }
+        Ok(out)
+    }
+
+    fn apply_unchecked(&mut self, cmd: Command) -> Result<Outcome, ModelError> {
         match cmd {
             Command::AddComponent {
                 kind,

@@ -44,6 +44,10 @@ pub enum ModelError {
     DuplicateLine,
     #[error("a line cannot join air ports, 24 V terminals and analog signals")]
     MixedDomains,
+    #[error(
+        "a line cannot join air and oil: put an air-oil tank or a pressure intensifier between them"
+    )]
+    MixedMedia,
     #[error("invalid value for {field}: {reason}")]
     InvalidValue { field: &'static str, reason: String },
     #[error("circuit too large: {0}")]
