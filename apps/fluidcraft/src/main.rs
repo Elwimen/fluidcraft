@@ -206,6 +206,12 @@ fn main() -> eframe::Result {
             .with_app_id("fluidcraft")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 400.0])
+            .with_icon(std::sync::Arc::new(egui::IconData {
+                // assets/icon/fluidcraft.svg at 64 px, as raw RGBA (no image decoder needed).
+                rgba: include_bytes!("../../../assets/icon/fluidcraft-64.rgba").to_vec(),
+                width: 64,
+                height: 64,
+            }))
             // The app bar is the title bar: drag, double-click, caption buttons, edge resize.
             .with_decorations(false),
         ..Default::default()

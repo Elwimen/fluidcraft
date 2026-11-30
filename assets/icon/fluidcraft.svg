@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- FluidCraft app icon. Original artwork for FluidCraft (MIT OR Apache-2.0). -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a7be0"/>
+      <stop offset="1" stop-color="#123f7d"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#tile)"/>
+  <!-- A double-acting cylinder: barrel, piston, rod. -->
+  <rect x="40" y="70" width="126" height="56" rx="6" fill="none" stroke="#ffffff" stroke-width="10"/>
+  <rect x="98" y="75" width="14" height="46" fill="#ffffff"/>
+  <rect x="112" y="92" width="106" height="12" rx="3" fill="#ffffff"/>
+  <!-- Its two ports, joined by a line to a supply. -->
+  <path d="M62 126 V176 H128 M144 126 V160" fill="none" stroke="#9fd0ff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- The supply: a pressure source circle with its triangle. -->
+  <circle cx="128" cy="196" r="24" fill="none" stroke="#ffffff" stroke-width="9"/>
+  <path d="M128 182 L141 205 H115 Z" fill="#ffffff"/>
+</svg>

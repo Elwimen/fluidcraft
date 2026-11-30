@@ -1,0 +1,12 @@
+#!/bin/sh
+# FluidCraft AppImage entry point (packaging/linux/AppRun, installed by appimage.sh).
+# Starts the desktop app. With FLUIDCRAFT_APPIMAGE_CLI=1 it runs the bundled command-line
+# tool instead, for example as an MCP server:
+#   FLUIDCRAFT_APPIMAGE_CLI=1 ./FluidCraft-x86_64.AppImage mcp
+set -u
+APPDIR="$(dirname "$(readlink -f "$0")")"
+if [ "${FLUIDCRAFT_APPIMAGE_CLI:-}" = 1 ]; then
+  unset FLUIDCRAFT_APPIMAGE_CLI
+  exec "$APPDIR/usr/bin/fluidcraft-cli" "$@"
+fi
+exec "$APPDIR/usr/bin/fluidcraft" "$@"

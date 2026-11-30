@@ -1,100 +1,165 @@
-# FluidCraft
+<p align="center">
+  <img src="assets/icon/fluidcraft-256.png" width="96" height="96" alt="FluidCraft" />
+</p>
 
-**Design and simulate pneumatic circuits.** An open-source, pure-Rust fluid power simulator
-in the spirit of the classic educational simulators: draw a circuit from ISO 1219 symbols,
-press Start, and operate the valves while pistons move and lines light up with pressure.
+<h1 align="center">FluidCraft</h1>
 
-Status: early. Milestone 1 (pneumatics core) is in progress; see [ROADMAP.md](ROADMAP.md).
+<p align="center">
+  <strong>An open-source pneumatic, hydraulic and electro-pneumatic circuit simulator built in pure Rust.</strong><br />
+  Draw a circuit from ISO 1219 symbols, press Start, and operate it: pistons move, lines light up
+  with pressure, relays click and the state diagram records it all. Run it on your desktop, in your
+  browser, or let AI agents build and test circuits through the built-in MCP server.
+</p>
 
-## Run
+<div align="center">
 
-```bash
-cargo run -p fluidcraft                       # opens the first example
-cargo run -p fluidcraft -- my.fluidcraft.json
-```
+[![Download for Linux][badge-linux]][linux-appimage]
+[![Run it in your browser][badge-web]](#in-the-browser)
 
-Linux needs the usual windowing development packages (Wayland or X11, xkbcommon).
+</div>
 
-### In the browser
+<p align="center">
+  <img alt="Pure Rust" src="https://img.shields.io/badge/pure-Rust-2a7be0?style=flat-square&logo=rust&logoColor=white">
+  <img alt="Linux and Web" src="https://img.shields.io/badge/Linux%20%C2%B7%20Web-123f7d?style=flat-square">
+  <img alt="MCP server included" src="https://img.shields.io/badge/MCP-ready-123f7d?style=flat-square">
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-123f7d?style=flat-square">
+  <a href="ROADMAP.md"><img alt="Status: young and moving fast" src="https://img.shields.io/badge/status-young%20%26%20moving%20fast-2a7be0?style=flat-square"></a>
+</p>
 
-```bash
-rustup target add wasm32-unknown-unknown   # or your distro's wasm package
-cargo install trunk --locked
-cd apps/fluidcraft-web && trunk serve       # http://127.0.0.1:8782
-```
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#what-works">What works</a> ·
+  <a href="#use">Use</a> ·
+  <a href="#printing">Printing</a> ·
+  <a href="#ai-agents-mcp">AI agents</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="#how-the-simulation-works">How it works</a> ·
+  <a href="ROADMAP.md">Roadmap</a>
+</p>
 
-`trunk build --release` writes a static site to `dist/web/` that any web server can host.
-In the browser, Open uses the file picker, Save downloads the circuit, and the current
-circuit is kept in the browser's local storage between visits.
+![FluidCraft: a hydraulic counterbalance circuit (power unit, 4/3 valve, counterbalance valve, cylinder and load gauge) on the sheet, with the ribbon above and the properties panel on the right](docs/screenshots/counterbalance.png)
+
+## Download
+
+- **Linux:** the [AppImage][linux-appimage]. Make it executable and run it:
+  `chmod +x FluidCraft-*-x86_64.AppImage && ./FluidCraft-*-x86_64.AppImage`.
+  Built on Ubuntu 22.04, so it runs on distributions with glibc 2.35 or newer.
+- **Web:** build it once with [Trunk](#in-the-browser) and host `dist/web/` anywhere.
+- **Windows and macOS:** build from source for now (below).
+
+## What works
+
+- **Pneumatics:** configurable directional valves (2/2 … 5/3, any actuators, detent, exhaust
+  fittings), cylinders with marks, end cushions, external force, through rod, rodless and
+  two-piston (tandem) variants, a rodless drive with a mounted valve, semi-rotary actuator,
+  air motor, fluidic muscle; pressure, flow and logic valves (3-fold OR / AND groups too);
+  time delay, quick exhaust, stepper modules, a step sequencer, counters, two-hand block;
+  vacuum (ejector, suction cup, vacuum switch); air preparation, reservoirs and long tubes.
+- **Hydraulics:** power unit, fixed, variable and pressure-compensated pumps, 4/3 valves
+  with all the usual centres, relief (also pilot-operated with vent), reducing, sequence and
+  counterbalance valves, flow control, accumulator, motor. **Air and oil mix** in one circuit,
+  joined by an air-oil tank or a pressure intensifier; each network finds its medium itself.
+- **24 V control:** rails, pushbuttons, latching switches, limit switches, proximity sensors
+  (reed, inductive, capacitive, optical), pressure switches, relays, timer relays, counters,
+  solenoids and lamps. Current paths are numbered and contact tables drawn under the coils.
+- **Analog control:** setpoints, analog pressure / position / flow sensors, a PID controller
+  and a comparator; proportional valves and regulators follow their 0–10 V input. Example:
+  closed-loop position control.
+- **Simulation:** ISO 6358 flow, compressible air and stiff oil, piston mass and friction,
+  live settings while it runs, pause, step, valves switched by hand while paused, and a
+  state diagram of everything with CSV export.
+- **Editing:** undo for everything, copy and paste between windows, lines routed around the
+  symbols (least-cost router) that stretch when you move a part, a searchable library that
+  docks at the side or top or floats, graphical property editors, light and dark themes.
+- **Printing:** print preview, print to a printer or save as PDF (below).
+- **Desktop app, browser app, command line and MCP server**, all running the same commands.
+
+Status and plans: [ROADMAP.md](ROADMAP.md). Examples: File ▸ Examples (*Component overview*
+shows the whole library).
 
 ## Use
 
-- Pick a component in the **Library** and click the sheet to place it (Shift keeps placing).
-- Drag from one port to another to lay a line. A red ring marks a port with no line: in the
-  simulation it is open to atmosphere.
+- Pick a component in the **Library** (or search it) and click the sheet to place it
+  (Shift keeps placing).
+- Drag from one port to another to lay a line; it is routed around the symbols. A red ring
+  marks a port with no line: in the simulation it is open to atmosphere (or drains to tank).
+- Drag a component or junction to move it; its lines stretch along. **Arrange ▸ Tidy lines**
+  re-routes the selection, or the whole sheet. Drag a line segment to shape it by hand.
 - **R** or double-click rotates, **Del** deletes, **Ctrl+Z / Ctrl+Y** undo and redo, scroll
-  zooms, dragging with the middle or right button pans.
-- Drag on the empty sheet to select several components; Shift-click adds or removes one,
-  **Ctrl+A** selects all. Dragging any selected component moves the whole selection.
-- **Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D** copy, cut, paste (at the pointer) and duplicate,
-  lines included. The clipboard holds text, so circuits paste between windows and tabs.
-- Drag a segment of a line to move it; **Reset route** in the line's properties undoes bends.
-- Drop the end of a new line onto an existing line to branch off it, or drop a junction
-  from the library onto a line: the line is split through a junction.
-- **Electrical control (24 V):** +24 V and 0 V rails, contacts (NO / NC) operated by a
-  pushbutton, a latching switch, a relay (by label, e.g. `K1`) or a cylinder mark (limit
-  switch), pressure switches, relay coils with on / off delay (timer relays), valve
-  solenoid coils (`Y1`, operating valves whose actuator is *Solenoid Y1*) and lamps. Wires
-  at +24 V turn red; a short circuit is reported. Air and electrical lines never mix.
-- **Pressure and flow valves:** relieving pressure regulator and air service unit, relief
-  valve, sequence valve, time-delay valve (NC / NO), quick-exhaust valve, piloted check
-  valve, silencer, blanking plug and flow meter. Actuators include cylinders with end
-  cushions, external force and through rod, a semi-rotary actuator and an air motor.
-  Vacuum: ejector, suction cup (click it while simulating to put a workpiece on it) and
-  vacuum switch; vacuum lines are drawn green. Also orifice and nozzle, shut-off valve,
-  double one-way flow control, pilot-to-close check valve, non-relieving regulator,
-  2-way pressure-control valves, spring-extend, rodless and multi-position cylinders and
-  a fluidic muscle; air preparation units and a manifold; two-hand control block, stepper
-  modules (sequence controllers) and a pneumatic counter; proportional 5/3 valve and
-  pressure regulator. File ▸ Examples ▸ *Component overview* shows the whole library.
-- **Air reservoir** (a volume) and **tube** (length and bore: a long or capillary line
-  that delays and smooths pressure changes).
-- **F5** starts or stops the simulation; **Space** pauses. While it runs, click and hold a
-  pushbutton valve, or click a lever valve to toggle it. A valve with manual actuators on
-  both sides is operated on the side you click.
-- While simulating, click any component to select it: **Live settings** in Properties change
-  supply pressure, throttle and flow-control openings, exhaust fittings (including the
-  damping opening of a throttled exhaust), cylinder load and spring at once. Structural
-  changes (way type, actuators, bore, stroke) need the simulation stopped.
-- **Paused**, click a box of any valve to switch the valve to that position; **Step**
-  advances 10 ms at a time. On resume, springs, pilots and rollers take over again.
-- Select a valve to configure it: way type (2/2 … 5/3), the actuators on each side, detent,
-  and what each open exhaust port is fitted with (plain, silencer, throttled, plugged).
-- Give a cylinder **marks** (for example `A1-` at 0 mm and `A1+` at full stroke); a roller
-  valve with the same mark label switches while the rod is there.
-- The **state diagram** under the sheet plots every component state over time while
-  simulating: cylinder and valve positions, pressures, vacuum, flows, motor speeds,
-  counts and switching states of contacts, coils and lamps, each on its own scale. Pick
-  the rows in *Show rows*, export everything as CSV, and it keeps the last run after Stop.
+  zooms, the middle or right button pans; **Ctrl+C / X / V / D** copy, cut, paste, duplicate.
+- **F5** starts and stops the simulation, **Space** pauses. Click and hold a pushbutton
+  valve, click a lever valve to toggle it. Select a component while it runs to change its
+  live settings.
+- The **state diagram** under the sheet plots every state over time; drag a row's lower
+  edge to make it taller.
 
-## Hydraulics
+## Printing
 
-File ▸ *New hydraulic circuit* switches the library to hydraulics: power unit (pump with
-relief and tank), pump, tank, accumulator, 4/3-way valves with closed, tandem, float and
-open centres, pressure relief / reducing / sequence valves, check and piloted check
-valves, throttles, pressure-compensated flow control, cylinders and a hydraulic motor.
-Valve ports read P, T, A, B. Oil is nearly incompressible (effective bulk modulus
-700 MPa) and flows through orifices by `Q = Cd·A·√(2Δp/ρ)`; a cylinder moves at pump
-flow ÷ piston area. Examples: *Hydraulic cylinder*, *Hydraulic motor*.
+File ▸ Print… (Ctrl+P) opens a print preview: the schematic with a title block, the state
+diagram of the last run, a parts list with every setting, and the connections, on A4 or A3.
+**Print** sends it to a printer (on Linux and macOS through the system print service) and
+**Save as PDF** writes a PDF set in the interface's own typeface, with searchable text.
+
+## AI agents (MCP)
+
+`fluidcraft-cli mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server.
+Headless it works on its own circuit; with View ▸ *Allow agent control* on in the app (or
+`fluidcraft --allow-agents`), its `attach_window` tool drives the open window so you can watch.
+
+```sh
+claude mcp add fluidcraft -- fluidcraft-cli mcp
+# from the AppImage:
+claude mcp add fluidcraft -- env FLUIDCRAFT_APPIMAGE_CLI=1 /path/to/FluidCraft-x86_64.AppImage mcp
+```
+
+The desktop app also has an **Assistant** panel (Ctrl+Shift+A) that talks to a coding agent
+you already use (Claude Code, OpenCode, Codex, Gemini CLI over ACP) or to a model endpoint
+(OpenAI- or Anthropic-compatible); it edits the circuit with the same tools, one undo step per
+message. The command line also runs circuits on its own:
+`fluidcraft-cli run my.fluidcraft.json --seconds 5 --press S1@0.5 --csv out.csv`.
+
+## Build from source
+
+```sh
+cargo run --release -p fluidcraft                         # desktop app
+cargo run --release -p fluidcraft -- my.fluidcraft.json
+cargo run --release -p fluidcraft-cli -- examples          # the built-in examples
+```
+
+Linux needs the usual windowing packages (Wayland or X11, xkbcommon) and the D-Bus and OpenSSL
+development files. Checks before a commit are listed in [AGENTS.md](AGENTS.md).
+
+**AppImage:** `packaging/linux/build-compat.sh` builds the release in an Ubuntu 22.04
+container (Docker or Podman), then `packaging/linux/appimage.sh --compat` packs
+`dist/FluidCraft-<version>-x86_64.AppImage`. Without the container step,
+`packaging/linux/appimage.sh` packs this machine's build, which needs a glibc as new as yours.
+
+### In the browser
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+cd apps/fluidcraft-web && trunk serve        # http://127.0.0.1:8782
+```
+
+`trunk build --release` writes a static site to `dist/web/`. In the browser, Open uses the file
+picker, Save downloads the circuit, and the circuit and your settings stay in local storage.
 
 ## How the simulation works
 
-Each group of connected ports is a volume of air; cylinder chambers are volumes that change
-with the piston. Valves, throttles and fittings are restrictions with an ISO 6358 sonic
-conductance. Air is an ideal gas at constant temperature, integrated at 10 µs steps.
-Pistons have mass, seal friction and end stops. Details: `crates/sim/src/lib.rs`.
+Each group of connected ports is a volume; cylinder chambers are volumes that change with the
+piston. Valves, throttles and fittings are restrictions with an ISO 6358 sonic conductance. Air
+is an ideal gas at constant temperature; oil is nearly incompressible (bulk modulus 700 MPa)
+and flows through orifices by `Q = Cd·A·√(2Δp/ρ)`. Everything is integrated at 10 µs steps;
+pistons have mass, seal friction and end stops. The 24 V circuit is solved as ideal switches
+and loads, analog signals as driven nets. Details: `crates/sim/src/`.
 
 ## Licence
 
-MIT OR Apache-2.0. Symbols and examples are original work; see [ATTRIBUTION.md](ATTRIBUTION.md).
+MIT OR Apache-2.0. Symbols, icons and examples are original work; the interface uses the IBM Plex
+typefaces (SIL OFL) through SolidCraft's MIT/Apache UI kit. See [ATTRIBUTION.md](ATTRIBUTION.md).
 FluidCraft is independent and not affiliated with any maker of fluid power equipment or software.
+
+[badge-linux]: https://img.shields.io/badge/Download-Linux%20AppImage-2a7be0?style=for-the-badge&logo=linux&logoColor=white
+[badge-web]: https://img.shields.io/badge/Run-in%20the%20browser-123f7d?style=for-the-badge&logo=webassembly&logoColor=white
+[linux-appimage]: https://github.com/Elwimen/fluidcraft/releases/latest

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FluidCraft
+GenericName=Fluid power circuit simulator
+Comment=Design and simulate pneumatic, hydraulic and electro-pneumatic circuits
+Exec=fluidcraft %F
+Icon=fluidcraft
+Terminal=false
+Categories=Education;Engineering;Science;
+Keywords=pneumatics;hydraulics;fluid power;circuit;simulation;
+StartupWMClass=fluidcraft
