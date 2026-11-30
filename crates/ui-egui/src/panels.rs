@@ -45,8 +45,64 @@ pub(crate) fn library_matches(entry: &fluidcraft_model::LibraryEntry, query: &st
         .all(|word| haystack.contains(&word.to_lowercase()))
 }
 
-/// The key a collapsed library category is remembered under.
+/// The library's tabs, in order: the two media, then the shared control parts.
+pub(crate) const LIBRARY_TABS: [&str; 3] = ["Pneumatic", "Hydraulic", "Electrical"];
+
+/// The parts a library tab lists: the medium's fluid parts, or (`electrical`) the 24 V and
+/// analog parts shared by both media. A search also looks in the other tabs: the shown
+/// tab's matches first, then the rest, each category once, in palette order.
+pub(crate) fn library_view(
+    medium: fluidcraft_model::Medium,
+    electrical: bool,
+    query: &str,
+) -> Vec<fluidcraft_model::LibraryEntry> {
+    use fluidcraft_model::Medium;
+    use fluidcraft_model::component::is_control_category;
+    let fluid = |m: Medium| {
+        ComponentKind::library_for(m)
+            .into_iter()
+            .filter(|e| !is_control_category(e.category))
+    };
+    let shown: Vec<_> = if electrical {
+        ComponentKind::control_library(medium)
+    } else {
+        fluid(medium).collect()
+    };
+    let mut entries: Vec<_> = shown
+        .into_iter()
+        .filter(|e| library_matches(e, query))
+        .collect();
+    if !query.trim().is_empty() {
+        let other = if medium == Medium::Hydraulic {
+            Medium::Pneumatic
+        } else {
+            Medium::Hydraulic
+        };
+        let rest = fluid(medium)
+            .chain(ComponentKind::control_library(medium))
+            .chain(fluid(other));
+        for e in rest {
+            if library_matches(&e, query) && !entries.iter().any(|x| x.name == e.name) {
+                entries.push(e);
+            }
+        }
+        let rank = |c: &str| {
+            fluidcraft_model::component::LIBRARY_CATEGORIES
+                .iter()
+                .position(|x| *x == c)
+                .unwrap_or(usize::MAX)
+        };
+        entries.sort_by_key(|e| rank(e.category));
+    }
+    entries
+}
+
+/// The key a collapsed library category is remembered under. The control categories are
+/// the same on both media, so they fold once for both.
 pub(crate) fn category_key(medium: fluidcraft_model::Medium, category: &str) -> String {
+    if fluidcraft_model::component::is_control_category(category) {
+        return format!("control/{category}");
+    }
     let medium = if medium == fluidcraft_model::Medium::Hydraulic {
         "hydraulic"
     } else {
@@ -64,15 +120,16 @@ impl FluidApp {
             ui.heading("Library");
         }
         let media = [Medium::Pneumatic, Medium::Hydraulic];
-        let mut chosen = usize::from(self.library_medium == Medium::Hydraulic);
-        if kit::segmented(
-            ui,
-            &mut chosen,
-            &["Pneumatic", "Hydraulic"],
-            kit::Segments::default(),
-        ) && let Some(m) = media.get(chosen)
-        {
-            self.library_medium = *m;
+        let mut chosen = if self.library_electrical {
+            2
+        } else {
+            usize::from(self.library_medium == Medium::Hydraulic)
+        };
+        if kit::segmented(ui, &mut chosen, &LIBRARY_TABS, kit::Segments::default()) {
+            self.library_electrical = chosen == 2;
+            if let Some(m) = media.get(chosen) {
+                self.library_medium = *m;
+            }
         }
         let hydraulic = self.library_medium == Medium::Hydraulic;
         ui.label(
@@ -82,33 +139,13 @@ impl FluidApp {
         );
         ui.add_space(4.0);
         let searching = !self.library_query.trim().is_empty();
-        // A circuit can mix air and oil: a search looks in both part lists (the shown one
-        // first, then what only the other one has).
-        let mut entries: Vec<_> = ComponentKind::library_for(self.library_medium)
-            .into_iter()
-            .filter(|e| library_matches(e, &self.library_query))
-            .collect();
-        if searching {
-            let other = if self.library_medium == Medium::Hydraulic {
-                Medium::Pneumatic
-            } else {
-                Medium::Hydraulic
-            };
-            let extra: Vec<_> = ComponentKind::library_for(other)
-                .into_iter()
-                .filter(|e| library_matches(e, &self.library_query))
-                .filter(|e| !entries.iter().any(|x| x.name == e.name))
-                .collect();
-            entries.extend(extra);
-            // Back into palette order, so each category shows once.
-            let rank = |c: &str| {
-                fluidcraft_model::component::LIBRARY_CATEGORIES
-                    .iter()
-                    .position(|x| *x == c)
-                    .unwrap_or(usize::MAX)
-            };
-            entries.sort_by_key(|e| rank(e.category));
-        }
+        // A circuit can mix air and oil, and needs its control parts: a search looks in
+        // every tab.
+        let entries = library_view(
+            self.library_medium,
+            self.library_electrical,
+            &self.library_query,
+        );
         ui.horizontal(|ui| {
             // The clear button first, from the right; the field fills exactly the rest.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2012,5 +2049,43 @@ mod search_tests {
         // By category: every analog component.
         assert!(names("analog").contains(&"PID controller"));
         assert!(names("no such thing").is_empty());
+    }
+
+    #[test]
+    fn the_electrical_tab_holds_the_shared_control_parts() {
+        use super::library_view;
+        use fluidcraft_model::Medium;
+        use fluidcraft_model::component::is_control_category;
+        for medium in [Medium::Pneumatic, Medium::Hydraulic] {
+            let fluid = library_view(medium, false, "");
+            assert!(!fluid.is_empty());
+            assert!(fluid.iter().all(|e| !is_control_category(e.category)));
+            let control = library_view(medium, true, "");
+            assert!(control.iter().all(|e| is_control_category(e.category)));
+            assert!(control.iter().any(|e| e.name == "Relay"));
+            assert!(control.iter().any(|e| e.name == "PID controller"));
+            // A search finds parts on the other tabs too.
+            assert!(
+                library_view(medium, false, "relay")
+                    .iter()
+                    .any(|e| e.name == "Relay")
+            );
+            assert!(
+                library_view(medium, true, "pump")
+                    .iter()
+                    .any(|e| e.name == "Hydraulic pump")
+            );
+        }
+        let names = |m| -> Vec<_> { library_view(m, true, "").iter().map(|e| e.name).collect() };
+        assert_eq!(names(Medium::Pneumatic), names(Medium::Hydraulic));
+        // Control categories fold once for both media.
+        assert_eq!(
+            super::category_key(Medium::Pneumatic, "Electrical"),
+            super::category_key(Medium::Hydraulic, "Electrical")
+        );
+        assert_ne!(
+            super::category_key(Medium::Pneumatic, "Supply"),
+            super::category_key(Medium::Hydraulic, "Supply")
+        );
     }
 }

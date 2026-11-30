@@ -1,9 +1,9 @@
 //! Where the component library is: a docked side panel, a floating window over the sheet, or
-//! the top: a Components tab in the ribbon with one button per category, each opening a gallery
+//! the top (the default): a Library tab in the ribbon with one button per category, each opening a gallery
 //! of that category's components.
 
 use egui::{Id, Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
-use fluidcraft_model::{ComponentKind, Medium};
+use fluidcraft_model::Medium;
 use serde::{Deserialize, Serialize};
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit as kit;
@@ -14,11 +14,11 @@ use crate::{FluidApp, Theme, symbols};
 #[serde(rename_all = "lowercase")]
 pub enum LibraryPlace {
     /// Docked at the left of the sheet.
-    #[default]
     Side,
     /// A window over the sheet, moved and sized at will.
     Floating,
-    /// A Components tab in the ribbon.
+    /// A Library tab in the ribbon, between Circuit and Simulate.
+    #[default]
     Top,
 }
 
@@ -52,8 +52,8 @@ impl FluidApp {
         self.show_library = true;
         self.library_gallery = None;
         if place == LibraryPlace::Top {
-            self.ribbon_tab = crate::chrome::Tab::Components;
-        } else if self.ribbon_tab == crate::chrome::Tab::Components {
+            self.ribbon_tab = crate::chrome::Tab::Library;
+        } else if self.ribbon_tab == crate::chrome::Tab::Library {
             self.ribbon_tab = crate::chrome::Tab::Circuit;
         }
     }
@@ -61,7 +61,7 @@ impl FluidApp {
     /// The library's categories for the current medium, in order.
     fn library_categories(&self) -> Vec<&'static str> {
         let mut out: Vec<&'static str> = Vec::new();
-        for e in ComponentKind::library_for(self.library_medium) {
+        for e in crate::panels::library_view(self.library_medium, self.library_electrical, "") {
             if !out.contains(&e.category) {
                 out.push(e.category);
             }
@@ -69,7 +69,7 @@ impl FluidApp {
         out
     }
 
-    /// The Components tab's row: the medium switch, then a button per category.
+    /// The Library tab's row: the medium switch, then a button per category.
     pub(crate) fn library_strip(&mut self, ui: &mut Ui, row: Rect, theme: &Theme) {
         let t = Tokens::get();
         let mut child =
@@ -83,12 +83,24 @@ impl FluidApp {
                         ui.set_width(104.0);
                         for m in [Medium::Pneumatic, Medium::Hydraulic] {
                             if ui
-                                .selectable_label(self.library_medium == m, m.label())
+                                .selectable_label(
+                                    !self.library_electrical && self.library_medium == m,
+                                    m.label(),
+                                )
                                 .clicked()
                             {
                                 self.library_medium = m;
+                                self.library_electrical = false;
                                 self.library_gallery = None;
                             }
+                        }
+                        if ui
+                            .selectable_label(self.library_electrical, "Electrical")
+                            .on_hover_text("24 V and analog parts, the same for air and oil")
+                            .clicked()
+                        {
+                            self.library_electrical = true;
+                            self.library_gallery = None;
                         }
                         ui.label(egui::RichText::new("Library").small().color(t.text_dim));
                     });
@@ -120,7 +132,7 @@ impl FluidApp {
         } else if response.hovered() {
             painter.rect_filled(rect, t.radius_sm, t.hover);
         }
-        let first = ComponentKind::library_for(self.library_medium)
+        let first = crate::panels::library_view(self.library_medium, self.library_electrical, "")
             .into_iter()
             .find(|e| e.category == category);
         if let Some(e) = &first {
@@ -164,10 +176,11 @@ impl FluidApp {
             self.library_gallery = None;
             return;
         }
-        let entries: Vec<_> = ComponentKind::library_for(self.library_medium)
-            .into_iter()
-            .filter(|e| e.category == gallery.category)
-            .collect();
+        let entries: Vec<_> =
+            crate::panels::library_view(self.library_medium, self.library_electrical, "")
+                .into_iter()
+                .filter(|e| e.category == gallery.category)
+                .collect();
         let hydraulic = self.library_medium == Medium::Hydraulic;
         let columns = if entries.len() > 8 { 2 } else { 1 };
         let mut picked = false;
@@ -257,8 +270,19 @@ mod tests {
     #[test]
     fn moving_the_library_switches_the_ribbon_tab() {
         let mut app = FluidApp::new();
+        // The library starts as a ribbon tab: Circuit, Library, Simulate, View.
+        assert_eq!(app.library_place, LibraryPlace::Top);
+        assert_eq!(
+            app.ribbon_tabs(),
+            [
+                crate::chrome::Tab::Circuit,
+                crate::chrome::Tab::Library,
+                crate::chrome::Tab::Simulate,
+                crate::chrome::Tab::View
+            ]
+        );
         app.set_library_place(LibraryPlace::Top);
-        assert_eq!(app.ribbon_tab, crate::chrome::Tab::Components);
+        assert_eq!(app.ribbon_tab, crate::chrome::Tab::Library);
         assert!(app.library_categories().len() > 5);
         app.set_library_place(LibraryPlace::Floating);
         assert_eq!(app.ribbon_tab, crate::chrome::Tab::Circuit);

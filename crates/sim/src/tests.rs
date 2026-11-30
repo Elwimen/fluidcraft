@@ -2103,6 +2103,42 @@ fn analog_comparator_switches_a_lamp_from_a_pressure_sensor() {
 }
 
 #[test]
+fn analog_pressure_sensor_reads_oil_and_switches_a_lamp() {
+    // The control parts are shared by both media: the same sensor and comparator work on
+    // an oil network.
+    let mut b = Bench::hydraulic();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let cmp = b.add(ComponentKind::AnalogComparator {
+        normally_closed: false,
+        threshold_v: 5.0,
+    });
+    let lamp = b.add(ComponentKind::Lamp);
+    b.connect(plus, 0, cmp, 0);
+    b.connect(cmp, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    let unit = b.add(ComponentKind::PowerUnit {
+        flow_l_min: 10.0,
+        max_bar: 60.0,
+    });
+    let sensor = b.add(ComponentKind::AnalogPressureSensor { range_bar: 100.0 });
+    b.connect(unit, 0, sensor, 0);
+    b.connect(sensor, 1, cmp, 2);
+    let mut sim = b.sim();
+    run(&mut sim, 1.0);
+    match sim.view(sensor) {
+        PartView::Signal { volts } => {
+            assert!(
+                volts > 5.5 && volts < 6.5,
+                "60 bar of 100 reads 6 V ({volts})"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(energized(&sim, lamp), "above 5 V the contact closes");
+}
+
+#[test]
 fn analog_signals_do_not_join_air_or_24_v() {
     let mut b = Bench::new();
     let plus = b.add(ComponentKind::ElectricSupply);

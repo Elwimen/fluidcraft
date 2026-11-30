@@ -27,8 +27,8 @@ const PLEX_MONO: &[u8] = include_bytes!("../fonts/ibm-plex-mono/IBMPlexMono-Regu
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Circuit,
-    /// The component library, when it is at the top.
-    Components,
+    /// The component library, when it is at the top (the default place).
+    Library,
     Simulate,
     View,
 }
@@ -37,7 +37,7 @@ impl Tab {
     fn id(self) -> &'static str {
         match self {
             Tab::Circuit => "circuit",
-            Tab::Components => "components",
+            Tab::Library => "library",
             Tab::Simulate => "simulate",
             Tab::View => "view",
         }
@@ -46,7 +46,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Circuit => "Circuit",
-            Tab::Components => "Components",
+            Tab::Library => "Library",
             Tab::Simulate => "Simulate",
             Tab::View => "View",
         }
@@ -55,7 +55,7 @@ impl Tab {
     fn ramp(self) -> AccentRamp {
         match self {
             Tab::Circuit => AccentRamp::Main,
-            Tab::Components => AccentRamp::Surface,
+            Tab::Library => AccentRamp::Surface,
             Tab::Simulate => AccentRamp::Render,
             Tab::View => AccentRamp::Sheet,
         }
@@ -261,11 +261,11 @@ fn group(key: &'static str, label: &'static str, cmds: &[Cmd]) -> ribbon::Group<
 }
 
 impl FluidApp {
-    /// The ribbon's tabs: Components only while the library is at the top.
+    /// The ribbon's tabs: Library only while the library is at the top.
     pub(crate) fn ribbon_tabs(&self) -> Vec<Tab> {
         let mut tabs = vec![Tab::Circuit];
         if self.library_place == crate::library_place::LibraryPlace::Top {
-            tabs.push(Tab::Components);
+            tabs.push(Tab::Library);
         }
         tabs.extend([Tab::Simulate, Tab::View]);
         tabs
@@ -347,8 +347,8 @@ impl FluidApp {
                     ],
                 ),
             ],
-            // The Components tab draws its own row (library_place.rs).
-            Tab::Components => Vec::new(),
+            // The Library tab draws its own row (library_place.rs).
+            Tab::Library => Vec::new(),
             Tab::Simulate => vec![
                 group(
                     "run",
@@ -674,7 +674,7 @@ impl FluidApp {
                     more_tip: "More",
                     handles: RIBBON_HANDLES,
                 };
-                let row_out = if active == Tab::Components {
+                let row_out = if active == Tab::Library {
                     self.library_strip(ui, row, &theme);
                     None
                 } else {

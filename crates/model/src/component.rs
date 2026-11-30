@@ -630,6 +630,15 @@ pub const LIBRARY_CATEGORIES: [&str; 13] = [
     "Analog",
 ];
 
+/// The library categories that are the same for air and oil: 24 V control and analog
+/// signals. The library shows them on a tab of their own.
+pub const CONTROL_CATEGORIES: [&str; 2] = ["Electrical", "Analog"];
+
+/// A category of the control library (shared by both media).
+pub fn is_control_category(category: &str) -> bool {
+    CONTROL_CATEGORIES.contains(&category)
+}
+
 /// One entry in the component library palette.
 pub struct LibraryEntry {
     pub category: &'static str,
@@ -852,6 +861,26 @@ impl ComponentKind {
         }
     }
 
+    /// The 24 V and analog parts, the same list for both media; only the defaults that
+    /// read the fluid (pressure switch, analog pressure and flow sensors) follow `medium`.
+    pub fn control_library(medium: crate::Medium) -> Vec<LibraryEntry> {
+        let mut v: Vec<_> = Self::library()
+            .into_iter()
+            .filter(|e| is_control_category(e.category))
+            .collect();
+        if medium == crate::Medium::Hydraulic {
+            for e in &mut v {
+                match &mut e.kind {
+                    ComponentKind::PressureSwitch { threshold_bar, .. } => *threshold_bar = 40.0,
+                    ComponentKind::AnalogPressureSensor { range_bar } => *range_bar = 100.0,
+                    ComponentKind::AnalogFlowSensor { range_l_min } => *range_l_min = 20.0,
+                    _ => {}
+                }
+            }
+        }
+        v
+    }
+
     /// Hydraulic components, with hydraulic sizes and pressures.
     pub fn hydraulic_library() -> Vec<LibraryEntry> {
         use crate::valve::{Actuator, Centre};
@@ -1015,14 +1044,6 @@ impl ComponentKind {
                     opening: true,
                 },
             ),
-            e(
-                "Pressure valves",
-                "Pressure switch",
-                ComponentKind::PressureSwitch {
-                    normally_closed: false,
-                    threshold_bar: 40.0,
-                },
-            ),
             e("Flow and logic", "Check valve", Self::check_valve()),
             e(
                 "Flow and logic",
@@ -1072,10 +1093,8 @@ impl ComponentKind {
             e("Lines", "Manifold", ComponentKind::Manifold { outlets: 4 }),
         ];
         v.extend(Self::air_over_oil_library());
-        // Electrical control is the same for both media.
-        v.extend(Self::library().into_iter().filter(|e| {
-            e.category == "Electrical" && !matches!(e.kind, ComponentKind::PressureSwitch { .. })
-        }));
+        // Electrical and analog control is the same for both media.
+        v.extend(Self::control_library(crate::Medium::Hydraulic));
         let rank = |c: &str| {
             LIBRARY_CATEGORIES
                 .iter()
@@ -2582,6 +2601,48 @@ mod tests {
                 .any(|e| matches!(e.kind, ComponentKind::PowerUnit { .. }))
         );
         assert!(lib.iter().any(|e| e.category == "Electrical"));
+        assert!(lib.iter().any(|e| e.category == "Analog"));
+    }
+
+    #[test]
+    fn control_library_is_the_same_for_both_media() {
+        use crate::Medium;
+        let air = ComponentKind::control_library(Medium::Pneumatic);
+        let oil = ComponentKind::control_library(Medium::Hydraulic);
+        let names = |l: &[LibraryEntry]| l.iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names(&air), names(&oil));
+        assert!(air.iter().all(|e| is_control_category(e.category)));
+        for e in &oil {
+            assert_eq!(e.kind.validate(), Ok(()), "{}", e.name);
+        }
+        // Each medium's full list holds the control parts once, at the end.
+        for medium in [Medium::Pneumatic, Medium::Hydraulic] {
+            let full = ComponentKind::library_for(medium);
+            let control: Vec<_> = full
+                .iter()
+                .filter(|e| is_control_category(e.category))
+                .map(|e| e.name)
+                .collect();
+            assert_eq!(control, names(&air));
+            let first = full
+                .iter()
+                .position(|e| is_control_category(e.category))
+                .unwrap_or(0);
+            assert!(
+                full[first..]
+                    .iter()
+                    .all(|e| is_control_category(e.category))
+            );
+        }
+        // Defaults that read the fluid follow the medium.
+        let range = |l: &[LibraryEntry]| {
+            l.iter().find_map(|e| match e.kind {
+                ComponentKind::AnalogPressureSensor { range_bar } => Some(range_bar),
+                _ => None,
+            })
+        };
+        assert_eq!(range(&air), Some(10.0));
+        assert_eq!(range(&oil), Some(100.0));
     }
 
     #[test]

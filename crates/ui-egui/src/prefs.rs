@@ -80,7 +80,7 @@ impl FluidApp {
             // Only where it is: whether it is shown is its own preference.
             self.library_place = place;
             if place == crate::library_place::LibraryPlace::Top {
-                self.ribbon_tab = crate::chrome::Tab::Components;
+                self.ribbon_tab = crate::chrome::Tab::Library;
             }
         }
         if let Some(place) = p.properties_place {
@@ -141,7 +141,7 @@ mod tests {
         top.set_library_place(crate::library_place::LibraryPlace::Top);
         let mut d = FluidApp::new();
         d.apply_preferences(&top.preferences());
-        assert_eq!(d.ribbon_tab, crate::chrome::Tab::Components);
+        assert_eq!(d.ribbon_tab, crate::chrome::Tab::Library);
 
         let mut c = FluidApp::new();
         for bad in [

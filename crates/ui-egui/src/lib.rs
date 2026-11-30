@@ -153,6 +153,9 @@ pub struct FluidApp {
     /// Which library the palette shows. Follows the circuit's medium when one is loaded;
     /// either can be used in any circuit (air and oil meet at converters).
     pub(crate) library_medium: fluidcraft_model::Medium,
+    /// The library shows its third tab: the 24 V and analog parts, shared by both media
+    /// (their fluid-reading defaults follow `library_medium`).
+    pub(crate) library_electrical: bool,
     /// The ribbon tab shown.
     pub(crate) ribbon_tab: chrome::Tab,
     /// The bar or ribbon menu that is open.
@@ -246,6 +249,7 @@ impl FluidApp {
             clipboard: None,
             pointer_sheet: None,
             library_medium: fluidcraft_model::Medium::Pneumatic,
+            library_electrical: false,
             ribbon_tab: chrome::Tab::Circuit,
             open_menu: None,
             dark: false,
@@ -260,7 +264,7 @@ impl FluidApp {
             agent_control_this_run: false,
             integrated_titlebar: false,
             assistant: assistant::Assistant::default(),
-            library_place: library_place::LibraryPlace::Side,
+            library_place: library_place::LibraryPlace::Top,
             library_gallery: None,
             library_collapsed: std::collections::BTreeSet::new(),
             library_query: String::new(),
