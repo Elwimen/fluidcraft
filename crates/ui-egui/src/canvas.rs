@@ -445,7 +445,10 @@ impl FluidApp {
     fn edit_input(&mut self, ui: &Ui, response: &egui::Response, xf: &Xf, hit: Hit) {
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         if let Some(kind) = self.placing.clone() {
-            // Placing a part ends the Line tool.
+            // Placing a part ends the Line tool; a part from the library ends the Junction tool.
+            if kind != ComponentKind::Junction {
+                self.junction_tool = false;
+            }
             self.line_tool = false;
             self.line_draft = crate::line_tool::LineDraft::default();
             // Works for click-to-place and for a drag that started in the library.
@@ -563,10 +566,12 @@ impl FluidApp {
         }
     }
 
-    fn place(&mut self, kind: ComponentKind, pos: Point, keep_placing: bool) {
+    pub(crate) fn place(&mut self, kind: ComponentKind, pos: Point, keep_placing: bool) {
+        // The Junction tool keeps placing until Esc.
+        let keep_placing = keep_placing || self.junction_tool;
         // A junction dropped on a line splits the line through it.
         if kind == ComponentKind::Junction
-            && let Some((line, at)) = self.line_point(pos, 3.0, None)
+            && let Some((line, at)) = self.line_point(pos, 6.0, None)
         {
             match self.editor.execute(Command::SplitLine {
                 line,

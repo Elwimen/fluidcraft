@@ -97,6 +97,10 @@ const MASTERS: &[(&str, &str, &str)] = &[
     master!("rotate", "M50 30A18 18 0 1 1 40 15M40 6L40 16L50 16"),
     master!("line", "M12 52L12 30L52 30L52 12M8 52L16 52M48 12L56 12"),
     master!(
+        "junction",
+        "M8 32L56 32M32 32L32 56M32 32A5 5 0 1 0 32.01 32"
+    ),
+    master!(
         "tidy",
         "M10 50L10 32L54 32L54 14M6 18L14 10M18 22L26 14M38 54L46 46M50 54L58 46"
     ),

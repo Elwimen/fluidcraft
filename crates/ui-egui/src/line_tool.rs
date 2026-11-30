@@ -66,9 +66,25 @@ struct Trial {
 }
 
 impl FluidApp {
+    /// The Junction tool: place junctions until Esc; one dropped on a line splits it.
+    pub(crate) fn set_junction_tool(&mut self, on: bool) {
+        self.junction_tool = on && self.sim.is_none();
+        self.line_tool = false;
+        self.line_draft = LineDraft::default();
+        self.placing = self
+            .junction_tool
+            .then_some(fluidcraft_model::ComponentKind::Junction);
+        self.status = if self.junction_tool {
+            "Junction: click the sheet to place one, or a line to split it. Esc ends.".into()
+        } else {
+            String::new()
+        };
+    }
+
     pub(crate) fn set_line_tool(&mut self, on: bool) {
         self.line_tool = on && self.sim.is_none();
         self.line_draft = LineDraft::default();
+        self.junction_tool = false;
         self.placing = None;
         self.status = if self.line_tool {
             "Line: click a port to start, click the sheet to bend, click a port or line to \
@@ -348,5 +364,37 @@ mod tests {
         app.line_draft.from = Some(port(supply, 0));
         app.set_line_tool(false);
         assert!(!app.line_tool && app.line_draft.from.is_none());
+    }
+
+    #[test]
+    fn the_junction_tool_keeps_placing_and_splits_lines() {
+        let mut app = FluidApp::new();
+        app.refresh_routes();
+        app.set_junction_tool(true);
+        assert_eq!(app.placing, Some(ComponentKind::Junction));
+        let n = app.editor.doc.components.len();
+        app.place(ComponentKind::Junction, Point::new(900.0, 900.0), false);
+        app.place(ComponentKind::Junction, Point::new(950.0, 900.0), false);
+        assert_eq!(app.editor.doc.components.len(), n + 2);
+        assert_eq!(
+            app.placing,
+            Some(ComponentKind::Junction),
+            "still placing until Esc"
+        );
+        // On a line: the line is split through the new junction.
+        let line = app.editor.doc.lines.first().cloned().expect("a line");
+        let route = app.base_route(&line).expect("its route");
+        let mid = Point::new(
+            (route[0].x + route[1].x) / 2.0,
+            (route[0].y + route[1].y) / 2.0,
+        );
+        let lines = app.editor.doc.lines.len();
+        app.place(ComponentKind::Junction, mid, false);
+        assert_eq!(app.editor.doc.lines.len(), lines + 1, "split into two");
+        // The Line tool and the Junction tool take turns.
+        app.set_line_tool(true);
+        assert!(app.line_tool && !app.junction_tool && app.placing.is_none());
+        app.set_junction_tool(true);
+        assert!(app.junction_tool && !app.line_tool);
     }
 }

@@ -125,6 +125,8 @@ pub struct FluidApp {
     /// The Line tool is on, and the line it is drawing.
     pub(crate) line_tool: bool,
     pub(crate) line_draft: line_tool::LineDraft,
+    /// The Junction tool is on: every click places a junction (on a line: splits it).
+    pub(crate) junction_tool: bool,
     /// Valve whose manual actuator is held, and whether on its left side.
     pub(crate) pressed: Option<(ComponentId, bool)>,
     pub(crate) status: String,
@@ -227,6 +229,7 @@ impl FluidApp {
             placing: None,
             line_tool: false,
             line_draft: line_tool::LineDraft::default(),
+            junction_tool: false,
             pressed: None,
             status: "Ready. Pick a component in the library, or press F5 to simulate.".into(),
             doc_name: None,
@@ -342,6 +345,7 @@ impl FluidApp {
         self.placing = None;
         self.line_tool = false;
         self.line_draft = line_tool::LineDraft::default();
+        self.junction_tool = false;
         self.drag = Drag::None;
         self.ribbon_tab = chrome::Tab::Simulate;
         let sim = Simulation::new(&self.editor.doc);
@@ -421,7 +425,7 @@ impl FluidApp {
         if !text_focus && self.sim.is_none() {
             self.clipboard_shortcuts(ctx);
         }
-        let (undo, redo, f5, space, del, rot, esc, line_key) = ctx.input_mut(|i| {
+        let (undo, redo, f5, space, del, rot, esc, line_key, junction_key) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&cmd(Key::Z)),
                 i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y)),
@@ -433,8 +437,12 @@ impl FluidApp {
                 !text_focus && i.consume_key(Modifiers::NONE, Key::R),
                 i.consume_key(Modifiers::NONE, Key::Escape),
                 !text_focus && i.consume_key(Modifiers::NONE, Key::L),
+                !text_focus && i.consume_key(Modifiers::NONE, Key::J),
             )
         });
+        if junction_key && self.sim.is_none() {
+            self.set_junction_tool(!self.junction_tool);
+        }
         if line_key && self.sim.is_none() {
             self.set_line_tool(!self.line_tool);
         }
@@ -465,6 +473,7 @@ impl FluidApp {
                 self.set_line_tool(false);
             }
         } else if esc {
+            self.junction_tool = false;
             self.placing = None;
             self.drag = Drag::None;
             self.selection = Selection::None;
