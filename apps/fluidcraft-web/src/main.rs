@@ -119,15 +119,39 @@ mod web {
     }
 
     /// Open `html` in a new tab. False when the browser refused (a pop-up blocker).
-    fn open_tab(html: &str) -> Result<bool, String> {
-        let window = web_sys::window().ok_or("no window")?;
-        let parts = js_sys::Array::of1(&JsValue::from_str(html));
+    /// A blob of `bytes` with media type `mime`.
+    fn blob(bytes: &[u8], mime: &str) -> Result<web_sys::Blob, String> {
+        let array = js_sys::Uint8Array::from(bytes);
+        let parts = js_sys::Array::of1(&array);
         let options = web_sys::BlobPropertyBag::new();
-        options.set_type("text/html");
-        let blob =
-            web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).map_err(js_error)?;
-        let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)?;
-        // The tab still needs the page: the URL is not revoked here.
+        options.set_type(mime);
+        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).map_err(js_error)
+    }
+
+    fn download_bytes(name: &str, bytes: &[u8], mime: &str) -> Result<(), String> {
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .ok_or("no document")?;
+        let url =
+            web_sys::Url::create_object_url_with_blob(&blob(bytes, mime)?).map_err(js_error)?;
+        let anchor: web_sys::HtmlAnchorElement = document
+            .create_element("a")
+            .map_err(js_error)?
+            .dyn_into()
+            .map_err(|_| "cannot create a link")?;
+        anchor.set_href(&url);
+        anchor.set_download(name);
+        anchor.click();
+        let _ = web_sys::Url::revoke_object_url(&url);
+        Ok(())
+    }
+
+    /// Open a PDF in a new tab. False when the browser refused (a pop-up blocker).
+    fn open_tab(bytes: &[u8]) -> Result<bool, String> {
+        let window = web_sys::window().ok_or("no window")?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob(bytes, "application/pdf")?)
+            .map_err(js_error)?;
+        // The tab still needs the document: the URL is not revoked here.
         let opened = window
             .open_with_url_and_target(&url, "_blank")
             .map_err(js_error)?;
@@ -186,12 +210,21 @@ mod web {
                         Err(e) => self.fluid.set_status(format!("Cannot save: {e}")),
                     }
                 }
-                Some(FileAction::Print { file_name, html }) => {
-                    // A new tab with the page (it opens the print dialog itself); where the
-                    // browser blocks the tab, the page is downloaded instead.
-                    match open_tab(&html) {
-                        Ok(true) => {}
-                        Ok(false) => match download(&file_name, &html, "text/html") {
+                Some(FileAction::SavePdf { file_name, bytes }) => {
+                    match download_bytes(&file_name, &bytes, "application/pdf") {
+                        Ok(()) => self.fluid.set_status(format!("Downloaded {file_name}.")),
+                        Err(e) => self.fluid.set_status(format!("Cannot save: {e}")),
+                    }
+                }
+                Some(FileAction::PrintPdf {
+                    file_name, bytes, ..
+                }) => {
+                    // The browser's PDF viewer prints; where it blocks the tab, download.
+                    match open_tab(&bytes) {
+                        Ok(true) => self
+                            .fluid
+                            .set_status("Opened the PDF: print it from the browser."),
+                        Ok(false) => match download_bytes(&file_name, &bytes, "application/pdf") {
                             Ok(()) => self
                                 .fluid
                                 .set_status(format!("Downloaded {file_name}: open it to print.")),

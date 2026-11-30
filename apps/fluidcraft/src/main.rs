@@ -86,17 +86,49 @@ impl App {
                         .set_status(format!("Cannot export {}: {e}", path.display())),
                 }
             }
-            FileAction::Print { file_name, html } => {
-                // A page in the temporary folder, opened in the default browser; it brings
-                // up the print dialog itself.
-                let path = std::env::temp_dir().join(&file_name);
-                let result = std::fs::write(&path, html)
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| open_in_browser(&path));
-                if let Err(e) = result {
-                    self.fluid
-                        .set_status(format!("Cannot open the print page: {e}"));
+            FileAction::SavePdf { file_name, bytes } => {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PDF document", &["pdf"])
+                    .set_file_name(&file_name)
+                    .save_file()
+                else {
+                    return;
+                };
+                match std::fs::write(&path, bytes) {
+                    Ok(()) => self
+                        .fluid
+                        .set_status(format!("Saved {}.", file_name_of(&path))),
+                    Err(e) => self
+                        .fluid
+                        .set_status(format!("Cannot save {}: {e}", path.display())),
                 }
+            }
+            FileAction::PrintPdf {
+                file_name,
+                bytes,
+                printer,
+                copies,
+            } => {
+                // The PDF goes to the print service (CUPS `lp`); without one it opens in
+                // the default viewer to print from there.
+                let path = std::env::temp_dir().join(&file_name);
+                if let Err(e) = std::fs::write(&path, bytes) {
+                    self.fluid.set_status(format!("Cannot print: {e}"));
+                    return;
+                }
+                let status = match print_file(&path, printer.as_deref(), copies) {
+                    Ok(()) => format!(
+                        "Sent to {}.",
+                        printer.as_deref().unwrap_or("the default printer")
+                    ),
+                    Err(e) => match open_in_browser(&path) {
+                        Ok(()) => {
+                            format!("Printing directly failed ({e}): opened the PDF instead.")
+                        }
+                        Err(e2) => format!("Cannot print: {e}; cannot open the PDF: {e2}"),
+                    },
+                };
+                self.fluid.set_status(status);
             }
             FileAction::Save { json, ask_path } => {
                 let target = match (&self.path, ask_path) {
@@ -191,6 +223,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let mut fluid = FluidApp::new();
             fluid.set_agent_control_available(true);
+            fluid.set_printers(printers());
             fluid.set_integrated_titlebar(true);
             let jobs = control::Jobs::new(&cc.egui_ctx);
             control::offer_assistant(&mut fluid, &jobs);
@@ -227,4 +260,47 @@ fn open_in_browser(path: &std::path::Path) -> Result<(), String> {
         std::process::Command::new("xdg-open")
     };
     cmd.arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Printers of the system print service (CUPS: `lpstat -e`), or none.
+fn printers() -> Vec<String> {
+    if cfg!(target_os = "windows") {
+        return Vec::new();
+    }
+    std::process::Command::new("lpstat")
+        .arg("-e")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Send a PDF to a printer through the print service (`lp`; no shell involved).
+fn print_file(path: &std::path::Path, printer: Option<&str>, copies: u32) -> Result<(), String> {
+    if cfg!(target_os = "windows") {
+        return Err("no print service".into());
+    }
+    let mut cmd = std::process::Command::new("lp");
+    if let Some(p) = printer {
+        cmd.arg("-d").arg(p);
+    }
+    let out = cmd
+        .arg("-n")
+        .arg(copies.clamp(1, 99).to_string())
+        .arg("--")
+        .arg(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }

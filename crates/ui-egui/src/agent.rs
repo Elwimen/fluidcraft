@@ -71,6 +71,20 @@ impl FluidApp {
         self.agent_control_this_run = true;
     }
 
+    /// The printers the host can send to; empty where it cannot print directly (then Print
+    /// opens the PDF). Names that are not plain printer names are dropped.
+    pub fn set_printers(&mut self, printers: Vec<String>) {
+        self.printers = printers
+            .into_iter()
+            .filter(|p| {
+                !p.is_empty()
+                    && p.len() <= 128
+                    && p.chars().all(|c| c.is_alphanumeric() || "-_.@".contains(c))
+            })
+            .take(64)
+            .collect();
+    }
+
     /// The app bar is the window's title bar: the host has dropped the OS decorations.
     pub fn set_integrated_titlebar(&mut self, integrated: bool) {
         self.integrated_titlebar = integrated;

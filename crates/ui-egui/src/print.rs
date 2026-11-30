@@ -1,20 +1,18 @@
-//! Printing: the circuit as a self-contained HTML page (vector schematic, optional state
-//! diagram, parts list and connections) that opens the browser's print dialog. The host
-//! opens the page (desktop: the default browser; web: a new tab); "Save as PDF" in the print
-//! dialog gives a PDF.
+//! Printing: the circuit on paper pages (schematic with a title block, state diagram, parts
+//! list, connections), shown in a print preview and sent to a printer or saved as a PDF.
 //!
-//! The schematic is drawn by the same code as the sheet, into a separate egui context whose
-//! shapes are turned into SVG, so the printout matches the screen symbol for symbol.
+//! One routine draws a page into any rectangle: the preview draws it small on screen, the
+//! PDF writer (`pdf.rs`) captures it at paper size. The schematic on the page is the sheet's
+//! own drawing in print colours, so paper matches the screen symbol for symbol.
 
 use std::fmt::Write as _;
 
-use egui::{Color32, Pos2, Rect, Shape, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, pos2, vec2};
 use fluidcraft_model::{Component, ComponentKind, Point};
 
-use crate::Drag;
 use crate::canvas::Hit;
 use crate::view::Xf;
-use crate::{FluidApp, Selection, Theme};
+use crate::{Drag, FluidApp, Selection, Theme};
 
 /// Paper size of the printout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -24,14 +22,17 @@ pub enum Paper {
     A3,
 }
 
-/// What goes on the printout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What goes on the printout and where it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrintOptions {
     pub diagram: bool,
     pub parts: bool,
     pub connections: bool,
     pub paper: Paper,
     pub landscape: bool,
+    /// Printer to send to (`None`: the system's default).
+    pub printer: Option<String>,
+    pub copies: u32,
 }
 
 impl Default for PrintOptions {
@@ -42,81 +43,100 @@ impl Default for PrintOptions {
             connections: false,
             paper: Paper::A4,
             landscape: true,
+            printer: None,
+            copies: 1,
         }
     }
 }
 
-/// Free space around the schematic, sheet units.
-const MARGIN: f32 = 40.0;
+/// Points per millimetre (PDF units).
+const MM: f32 = 72.0 / 25.4;
+const MARGIN: f32 = 10.0 * MM;
+const TITLE_BLOCK: f32 = 34.0;
+const HEADING: f32 = 28.0;
+const FOOTER: f32 = 14.0;
+/// Sheet units around the schematic inside its frame.
+const SHEET_MARGIN: f32 = 30.0;
 /// Largest schematic drawn, sheet units (a bound on the work, not a real limit).
-const MAX_EXTENT: f32 = 20_000.0;
+const MAX_EXTENT: f32 = 50_000.0;
+const MAX_COPIES: u32 = 99;
+
+/// One page of the printout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageKind {
+    Schematic,
+    /// Rows `from..to` of the state diagram.
+    Diagram {
+        from: usize,
+        to: usize,
+    },
+    Parts {
+        from: usize,
+        to: usize,
+    },
+    Connections {
+        from: usize,
+        to: usize,
+    },
+}
+
+/// A row of the parts list.
+struct PartRow {
+    label: String,
+    name: String,
+    medium: &'static str,
+    settings: String,
+    height: f32,
+}
+
+/// Everything the pages show, worked out once per layout.
+pub(crate) struct Layout {
+    pub size: egui::Vec2,
+    pub pages: Vec<PageKind>,
+    title: String,
+    file: String,
+    medium: &'static str,
+    counts: (usize, usize),
+    date: String,
+    parts: Vec<PartRow>,
+    connections: Vec<(String, String)>,
+    /// Diagram rows: component, kind, values; times shared.
+    traces: Vec<fluidcraft_sim::Trace>,
+    times: Vec<f32>,
+    bounds: Option<(Point, Point)>,
+}
+
+impl Paper {
+    /// Width and height in points, portrait.
+    fn size(self) -> (f32, f32) {
+        match self {
+            Paper::A4 => (210.0 * MM, 297.0 * MM),
+            Paper::A3 => (297.0 * MM, 420.0 * MM),
+        }
+    }
+}
+
+/// Parts-list columns, as fractions of the content width.
+const PART_COLUMNS: [f32; 4] = [0.0, 0.10, 0.34, 0.42];
+const TABLE_FONT: f32 = 8.0;
+const ROW: f32 = 14.0;
 
 impl FluidApp {
-    /// The printout as one HTML page.
-    pub(crate) fn print_html(&mut self, opts: &PrintOptions) -> String {
-        let title = if self.editor.doc.title.trim().is_empty() {
-            self.doc_name.clone().unwrap_or_else(|| "Untitled".into())
+    /// Lay the printout out on pages. Needs a context with the fonts (to measure text).
+    pub(crate) fn print_layout(&self, ctx: &egui::Context, opts: &PrintOptions) -> Layout {
+        let (pw, ph) = opts.paper.size();
+        let size = if opts.landscape {
+            vec2(ph, pw)
         } else {
-            self.editor.doc.title.clone()
-        };
-        let file = self
-            .doc_name
-            .clone()
-            .unwrap_or_else(|| "(not saved)".into());
-        let schematic = self.schematic_svg();
-        let history = self
-            .sim
-            .as_ref()
-            .map(|s| s.sim.history().clone())
-            .or_else(|| self.last_history.clone());
-        let (w, h) = match (opts.paper, opts.landscape) {
-            (Paper::A4, true) => ("297mm", "210mm"),
-            (Paper::A4, false) => ("210mm", "297mm"),
-            (Paper::A3, true) => ("420mm", "297mm"),
-            (Paper::A3, false) => ("297mm", "420mm"),
-        };
-        let paper = match opts.paper {
-            Paper::A4 => "A4",
-            Paper::A3 => "A3",
-        };
-        let orientation = if opts.landscape {
-            "landscape"
-        } else {
-            "portrait"
+            vec2(pw, ph)
         };
         let doc = &self.editor.doc;
         let media = doc.media();
-        let mut html = String::new();
-        let _ = write!(
-            html,
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{t}</title>
-<style>
-@page {{ size: {paper} {orientation}; margin: 10mm; }}
-* {{ box-sizing: border-box; }}
-body {{ margin: 0; font: 10pt "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; color: #1e232a; }}
-.sheet {{ width: calc({w} - 20mm); min-height: calc({h} - 20mm); display: flex; flex-direction: column; page-break-after: always; }}
-.sheet:last-child {{ page-break-after: auto; }}
-.drawing {{ height: calc({h} - 20mm - 24mm); display: flex; align-items: center; justify-content: center; border: 0.4mm solid #1e232a; padding: 4mm; }}
-.drawing svg {{ width: 100%; height: 100%; }}
-h2 + .drawing {{ height: calc({h} - 20mm - 12mm); }}
-table.block {{ width: 100%; border-collapse: collapse; margin-top: 2mm; }}
-table.block td {{ border: 0.3mm solid #1e232a; padding: 1mm 2mm; vertical-align: top; }}
-table.block .k {{ font-size: 7pt; color: #555f6b; display: block; }}
-h2 {{ font-size: 13pt; margin: 0 0 3mm; }}
-table.list {{ width: 100%; border-collapse: collapse; font-size: 9pt; }}
-table.list th, table.list td {{ border-bottom: 0.2mm solid #c8cdd3; padding: 1mm 2mm; text-align: left; vertical-align: top; }}
-table.list th {{ border-bottom: 0.4mm solid #1e232a; }}
-.mono {{ font-family: "IBM Plex Mono", Menlo, Consolas, monospace; }}
-@media screen {{ body {{ background: #e9ecef; }} .sheet {{ background: white; margin: 8mm auto; padding: 10mm; width: {w}; min-height: {h}; box-shadow: 0 1mm 4mm rgba(0,0,0,.2); }} }}
-</style></head><body>"#,
-            t = esc(&title),
-        );
-        // Page 1: the schematic with a title block.
-        let parts_n = doc
-            .components
-            .iter()
-            .filter(|c| c.kind != ComponentKind::Junction)
-            .count();
+        let title = if doc.title.trim().is_empty() {
+            self.doc_name.clone().unwrap_or_else(|| "Untitled".into())
+        } else {
+            doc.title.clone()
+        };
         let medium = if media.is_mixed() {
             "Pneumatic and hydraulic"
         } else if media.main() == fluidcraft_model::Medium::Hydraulic {
@@ -124,43 +144,510 @@ table.list th {{ border-bottom: 0.4mm solid #1e232a; }}
         } else {
             "Pneumatic"
         };
-        let _ = write!(
-            html,
-            r#"<section class="sheet"><div class="drawing">{schematic}</div>
-<table class="block"><tr>
-<td style="width:40%"><span class="k">Title</span><b>{title}</b></td>
-<td><span class="k">File</span>{file}</td>
-<td><span class="k">Medium</span>{medium}</td>
-<td><span class="k">Parts / lines</span>{parts_n} / {lines}</td>
-<td><span class="k">Printed</span>{date}</td>
-<td><span class="k">Drawn with</span>FluidCraft</td>
-</tr></table></section>"#,
-            title = esc(&title),
-            file = esc(&file),
-            lines = doc.lines.len(),
-            date = today(),
-        );
-        if opts.diagram
-            && let Some(h) = &history
-            && let Some(svg) = self.diagram_svg(h)
-        {
-            let _ = write!(
-                html,
-                r#"<section class="sheet"><h2>State diagram</h2><div class="drawing">{svg}</div></section>"#
+        let content_w = size.x - 2.0 * MARGIN;
+        let content_h = size.y - 2.0 * MARGIN - HEADING - FOOTER;
+        let mut pages = vec![PageKind::Schematic];
+        // State diagram: the rows shown in the diagram panel, 30 pt or more each.
+        let history = self
+            .sim
+            .as_ref()
+            .map(|s| s.sim.history().clone())
+            .or_else(|| self.last_history.clone());
+        let (traces, times) = match &history {
+            Some(h) if opts.diagram && h.times.len() > 1 => (
+                h.traces
+                    .iter()
+                    .filter(|t| self.row_visible(t))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                h.times.clone(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let per_page = ((content_h - 16.0) / 30.0).floor().max(1.0) as usize;
+        let mut i = 0;
+        while i < traces.len() {
+            let to = (i + per_page).min(traces.len());
+            pages.push(PageKind::Diagram { from: i, to });
+            i = to;
+        }
+        // Parts list, rows as tall as their wrapped settings.
+        let mut parts: Vec<PartRow> = Vec::new();
+        if opts.parts {
+            let mut comps: Vec<&Component> = doc
+                .components
+                .iter()
+                .filter(|c| {
+                    !matches!(
+                        c.kind,
+                        ComponentKind::Junction
+                            | ComponentKind::ElectricSupply
+                            | ComponentKind::ElectricGround
+                    )
+                })
+                .collect();
+            comps.sort_by_key(|c| natural(&c.label));
+            let settings_w = content_w * (1.0 - PART_COLUMNS[3]) - 8.0;
+            for c in comps {
+                let settings = settings(&c.kind);
+                let h = ctx.fonts_mut(|f| {
+                    f.layout(
+                        settings.clone(),
+                        FontId::proportional(TABLE_FONT),
+                        Color32::BLACK,
+                        settings_w,
+                    )
+                    .size()
+                    .y
+                });
+                parts.push(PartRow {
+                    label: c.label.clone(),
+                    name: c.kind.display_name().to_string(),
+                    medium: match media.of_component(c.id) {
+                        Some(fluidcraft_model::Medium::Hydraulic) => "oil",
+                        Some(fluidcraft_model::Medium::Pneumatic) => "air",
+                        None if c.kind.is_electrical() => "24 V",
+                        None => "",
+                    },
+                    settings,
+                    height: (h + 5.0).max(ROW),
+                });
+            }
+            paginate(
+                &mut pages,
+                parts.iter().map(|r| r.height),
+                content_h - ROW,
+                |from, to| PageKind::Parts { from, to },
             );
         }
-        if opts.parts {
-            html += r#"<section class="sheet"><h2>Parts list</h2>"#;
-            html += &self.parts_table(&media);
-            html += "</section>";
-        }
+        let mut connections = Vec::new();
         if opts.connections {
-            html += r#"<section class="sheet"><h2>Connections</h2>"#;
-            html += &self.connections_table();
-            html += "</section>";
+            let end = |p: fluidcraft_model::PortRef| {
+                doc.component(p.component)
+                    .map(|c| {
+                        let who = if c.label.is_empty() {
+                            c.kind.display_name().to_string()
+                        } else {
+                            c.label.clone()
+                        };
+                        let port = c.kind.ports().get(p.port).map_or("", |d| d.name);
+                        if port.is_empty() {
+                            who
+                        } else {
+                            format!("{who} : {port}")
+                        }
+                    })
+                    .unwrap_or_default()
+            };
+            connections = doc.lines.iter().map(|l| (end(l.a), end(l.b))).collect();
+            connections.sort();
+            paginate(
+                &mut pages,
+                connections.iter().map(|_| ROW),
+                content_h - ROW,
+                |from, to| PageKind::Connections { from, to },
+            );
         }
-        html += "<script>window.addEventListener('load', () => setTimeout(() => window.print(), 300));</script></body></html>";
-        html
+        Layout {
+            size,
+            pages,
+            title,
+            file: self
+                .doc_name
+                .clone()
+                .unwrap_or_else(|| "(not saved)".into()),
+            medium,
+            counts: (
+                doc.components
+                    .iter()
+                    .filter(|c| c.kind != ComponentKind::Junction)
+                    .count(),
+                doc.lines.len(),
+            ),
+            date: today(),
+            parts,
+            connections,
+            traces,
+            times,
+            bounds: self.print_bounds(),
+        }
+    }
+
+    /// Draw page `index` of `layout` into `rect` (any size: the page is scaled to it).
+    pub(crate) fn draw_page(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        layout: &Layout,
+        index: usize,
+    ) {
+        let s = rect.width() / layout.size.x.max(1.0);
+        let at = |x: f32, y: f32| rect.min + vec2(x, y) * s;
+        let font = |size: f32| FontId::proportional(size * s);
+        let ink = Color32::from_rgb(0x1e, 0x23, 0x2a);
+        let dim = Color32::from_rgb(0x55, 0x5f, 0x6b);
+        let rule = Color32::from_rgb(0xc8, 0xcd, 0xd3);
+        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        let Some(page) = layout.pages.get(index) else {
+            return;
+        };
+        let (w, h) = (layout.size.x, layout.size.y);
+        let n = layout.pages.len();
+        let footer = |painter: &egui::Painter| {
+            painter.text(
+                at(w - MARGIN, h - MARGIN),
+                Align2::RIGHT_BOTTOM,
+                format!("{}   ·   page {} of {n}", layout.title, index + 1),
+                font(7.0),
+                dim,
+            );
+        };
+        let heading = |painter: &egui::Painter, text: &str| {
+            painter.text(
+                at(MARGIN, MARGIN),
+                Align2::LEFT_TOP,
+                text,
+                FontId::proportional(13.0 * s),
+                ink,
+            );
+        };
+        match *page {
+            PageKind::Schematic => {
+                let frame = Rect::from_min_max(
+                    at(MARGIN, MARGIN),
+                    at(w - MARGIN, h - MARGIN - TITLE_BLOCK - 4.0),
+                );
+                painter.rect_stroke(
+                    frame,
+                    0.0,
+                    Stroke::new((1.0 * s).max(0.5), ink),
+                    egui::StrokeKind::Inside,
+                );
+                if let Some((lo, hi)) = layout.bounds {
+                    let bw = (hi.x - lo.x + 2.0 * SHEET_MARGIN).clamp(1.0, MAX_EXTENT);
+                    let bh = (hi.y - lo.y + 2.0 * SHEET_MARGIN).clamp(1.0, MAX_EXTENT);
+                    let inner = frame.shrink(6.0 * s);
+                    let zoom = (inner.width() / bw).min(inner.height() / bh);
+                    let centre = Point::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0);
+                    let xf = Xf {
+                        origin: inner.center() - vec2(centre.x, centre.y) * zoom,
+                        zoom,
+                    };
+                    let clipped = painter.with_clip_rect(frame.intersect(painter.clip_rect()));
+                    let theme = Theme::print();
+                    self.draw_lines(&clipped, &xf, &theme, Hit::Empty);
+                    self.draw_components(&clipped, &xf, &theme, Hit::Empty);
+                    if self.show_current_paths {
+                        self.draw_current_paths(&clipped, &xf, &theme);
+                    }
+                } else {
+                    painter.text(
+                        frame.center(),
+                        Align2::CENTER_CENTER,
+                        "Empty circuit",
+                        font(12.0),
+                        dim,
+                    );
+                }
+                // Title block.
+                let top = h - MARGIN - TITLE_BLOCK;
+                let cells: [(&str, String, f32); 6] = [
+                    ("Title", layout.title.clone(), 0.36),
+                    ("File", layout.file.clone(), 0.26),
+                    ("Medium", layout.medium.to_string(), 0.12),
+                    (
+                        "Parts / lines",
+                        format!("{} / {}", layout.counts.0, layout.counts.1),
+                        0.09,
+                    ),
+                    ("Printed", layout.date.clone(), 0.09),
+                    ("Sheet", format!("1 of {n}"), 0.08),
+                ];
+                let mut x = MARGIN;
+                let total = w - 2.0 * MARGIN;
+                for (key, value, frac) in cells {
+                    let cw = total * frac;
+                    let cell = Rect::from_min_max(at(x, top), at(x + cw, h - MARGIN));
+                    painter.rect_stroke(
+                        cell,
+                        0.0,
+                        Stroke::new((0.8 * s).max(0.5), ink),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        at(x + 4.0, top + 3.0),
+                        Align2::LEFT_TOP,
+                        key,
+                        font(6.5),
+                        dim,
+                    );
+                    let clip =
+                        painter.with_clip_rect(cell.shrink(1.0).intersect(painter.clip_rect()));
+                    clip.text(
+                        at(x + 4.0, top + 13.0),
+                        Align2::LEFT_TOP,
+                        value,
+                        font(10.0),
+                        ink,
+                    );
+                    x += cw;
+                }
+            }
+            PageKind::Diagram { from, to } => {
+                heading(painter, "State diagram");
+                footer(painter);
+                let (Some(&t0), Some(&t1)) = (layout.times.first(), layout.times.last()) else {
+                    return;
+                };
+                let span = (t1 - t0).max(1e-3);
+                let label_w = 120.0;
+                let left = MARGIN + label_w;
+                let right = w - MARGIN;
+                let top = MARGIN + HEADING + 14.0;
+                let rows = to.saturating_sub(from).max(1);
+                let avail = h - MARGIN - FOOTER - top;
+                let band = (avail / rows as f32).min(60.0);
+                let x_of = |t: f32| left + (t - t0) / span * (right - left);
+                // Time ticks.
+                let step = if span > 20.0 {
+                    5.0
+                } else if span > 2.0 {
+                    1.0
+                } else {
+                    0.1
+                };
+                let mut t = (t0 / step).ceil() * step;
+                let mut guard = 0;
+                while t <= t1 && guard < 200 {
+                    let x = x_of(t);
+                    painter.line_segment(
+                        [at(x, top), at(x, top + band * rows as f32)],
+                        Stroke::new(0.5 * s, rule),
+                    );
+                    painter.text(
+                        at(x, top - 3.0),
+                        Align2::CENTER_BOTTOM,
+                        format!("{t:.1} s"),
+                        font(7.0),
+                        dim,
+                    );
+                    t += step;
+                    guard += 1;
+                }
+                for (k, trace) in layout
+                    .traces
+                    .get(from..to)
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                {
+                    let y0 = top + k as f32 * band;
+                    let (lo, hi) = trace_range(trace);
+                    let name = self.component_name(trace.id);
+                    painter.text(
+                        at(MARGIN, y0 + band / 2.0),
+                        Align2::LEFT_BOTTOM,
+                        name,
+                        font(8.5),
+                        ink,
+                    );
+                    painter.text(
+                        at(MARGIN, y0 + band / 2.0 + 1.0),
+                        Align2::LEFT_TOP,
+                        format!(
+                            "{} … {} {}",
+                            trim(f64::from(lo)),
+                            trim(f64::from(hi)),
+                            trace.kind.unit()
+                        ),
+                        font(6.5),
+                        dim,
+                    );
+                    painter.line_segment(
+                        [at(left, y0 + band - 3.0), at(right, y0 + band - 3.0)],
+                        Stroke::new(0.5 * s, rule),
+                    );
+                    let y_of =
+                        |v: f32| y0 + band - 3.0 - (v - lo) / (hi - lo).max(1e-6) * (band - 8.0);
+                    let stepped = matches!(
+                        trace.kind,
+                        fluidcraft_sim::TraceKind::Binary | fluidcraft_sim::TraceKind::Count
+                    );
+                    let stride = (trace.values.len() / 1500).max(1);
+                    let mut pts: Vec<Pos2> = Vec::new();
+                    for (time, v) in layout.times.iter().zip(&trace.values).step_by(stride) {
+                        let p = at(x_of(*time), y_of(v.clamp(lo, hi)));
+                        if stepped && let Some(prev) = pts.last().copied() {
+                            pts.push(pos2(p.x, prev.y));
+                        }
+                        pts.push(p);
+                    }
+                    if pts.len() >= 2 {
+                        painter.add(egui::Shape::line(
+                            pts,
+                            Stroke::new(1.2 * s, Color32::from_rgb(0x1d, 0x5f, 0xb8)),
+                        ));
+                    }
+                }
+            }
+            PageKind::Parts { from, to } => {
+                heading(painter, "Parts list");
+                footer(painter);
+                let cw = w - 2.0 * MARGIN;
+                let col = |i: usize| MARGIN + cw * PART_COLUMNS.get(i).copied().unwrap_or(0.0);
+                let mut y = MARGIN + HEADING;
+                for (i, head) in ["Label", "Component", "Medium", "Settings"]
+                    .iter()
+                    .enumerate()
+                {
+                    painter.text(at(col(i) + 2.0, y), Align2::LEFT_TOP, *head, font(8.0), ink);
+                }
+                y += ROW - 2.0;
+                painter.line_segment(
+                    [at(MARGIN, y), at(w - MARGIN, y)],
+                    Stroke::new(0.9 * s, ink),
+                );
+                let wrap = (cw * (1.0 - PART_COLUMNS[3]) - 8.0) * s;
+                for row in layout.parts.get(from..to).unwrap_or_default() {
+                    painter.text(
+                        at(col(0) + 2.0, y + 3.0),
+                        Align2::LEFT_TOP,
+                        &row.label,
+                        FontId::proportional(TABLE_FONT * s),
+                        ink,
+                    );
+                    painter.text(
+                        at(col(1) + 2.0, y + 3.0),
+                        Align2::LEFT_TOP,
+                        &row.name,
+                        font(TABLE_FONT),
+                        ink,
+                    );
+                    painter.text(
+                        at(col(2) + 2.0, y + 3.0),
+                        Align2::LEFT_TOP,
+                        row.medium,
+                        font(TABLE_FONT),
+                        dim,
+                    );
+                    let galley =
+                        painter.layout(row.settings.clone(), font(TABLE_FONT), ink, wrap.max(10.0));
+                    painter.galley(at(col(3) + 2.0, y + 3.0), galley, ink);
+                    y += row.height;
+                    painter.line_segment(
+                        [at(MARGIN, y), at(w - MARGIN, y)],
+                        Stroke::new(0.4 * s, rule),
+                    );
+                }
+            }
+            PageKind::Connections { from, to } => {
+                heading(painter, "Connections");
+                footer(painter);
+                let mid = w / 2.0;
+                let mut y = MARGIN + HEADING;
+                painter.text(
+                    at(MARGIN + 2.0, y),
+                    Align2::LEFT_TOP,
+                    "From",
+                    font(8.0),
+                    ink,
+                );
+                painter.text(at(mid + 2.0, y), Align2::LEFT_TOP, "To", font(8.0), ink);
+                y += ROW - 2.0;
+                painter.line_segment(
+                    [at(MARGIN, y), at(w - MARGIN, y)],
+                    Stroke::new(0.9 * s, ink),
+                );
+                for (a, b) in layout.connections.get(from..to).unwrap_or_default() {
+                    painter.text(
+                        at(MARGIN + 2.0, y + 3.0),
+                        Align2::LEFT_TOP,
+                        a,
+                        FontId::monospace(TABLE_FONT * s),
+                        ink,
+                    );
+                    painter.text(
+                        at(mid + 2.0, y + 3.0),
+                        Align2::LEFT_TOP,
+                        b,
+                        FontId::monospace(TABLE_FONT * s),
+                        ink,
+                    );
+                    y += ROW;
+                    painter.line_segment(
+                        [at(MARGIN, y), at(w - MARGIN, y)],
+                        Stroke::new(0.4 * s, rule),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Run `f` with the circuit shown as it is: no simulation colours, selection or drag
+    /// on the sheet, no editing marks.
+    fn as_printed<R>(&mut self, f: impl FnOnce(&Self) -> R) -> R {
+        let sim = self.sim.take();
+        let selection = std::mem::replace(&mut self.selection, Selection::None);
+        let drag = std::mem::replace(&mut self.drag, Drag::None);
+        self.printing = true;
+        // The layout still sees the simulation's history through `last_history`.
+        let saved_history = self.last_history.clone();
+        if let Some(s) = &sim {
+            self.last_history = Some(s.sim.history().clone());
+        }
+        let r = f(self);
+        self.last_history = saved_history;
+        self.printing = false;
+        self.sim = sim;
+        self.selection = selection;
+        self.drag = drag;
+        r
+    }
+
+    /// The printout as a PDF file.
+    pub(crate) fn print_pdf(&mut self, opts: &PrintOptions) -> Vec<u8> {
+        let opts = opts.clone();
+        let ctx = egui::Context::default();
+        crate::chrome::install(&ctx, false);
+        let mut pages = Vec::new();
+        let mut title = String::new();
+        self.as_printed(|app| {
+            let mut index = 0;
+            loop {
+                let mut count = 0;
+                let mut size = vec2(1.0, 1.0);
+                // The layout needs the fonts, so it is made inside the pass.
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            vec2(1200.0 * MM, 1200.0 * MM),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let layout = app.print_layout(ui.ctx(), &opts);
+                        count = layout.pages.len();
+                        size = layout.size;
+                        title = layout.title.clone();
+                        let rect = Rect::from_min_size(Pos2::ZERO, layout.size);
+                        let painter = ui.painter().with_clip_rect(rect);
+                        app.draw_page(&painter, rect, &layout, index);
+                    },
+                );
+                out.textures_delta.clear();
+                pages.push(crate::pdf::PdfPage {
+                    size,
+                    shapes: out.shapes,
+                });
+                index += 1;
+                if index >= count || index > 500 {
+                    break;
+                }
+            }
+        });
+        let faces = crate::pdf::Faces::of(&ctx);
+        crate::pdf::write(&pages, &title, &faces)
     }
 
     /// Where the schematic is, with its lines and annotations, in sheet units.
@@ -202,306 +689,70 @@ table.list th {{ border-bottom: 0.4mm solid #1e232a; }}
         (lo.x.is_finite() && hi.x.is_finite()).then_some((lo, hi))
     }
 
-    /// The schematic as SVG, drawn by the sheet's own code in print colours.
-    fn schematic_svg(&mut self) -> String {
-        let Some((lo, hi)) = self.print_bounds() else {
-            return r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20"><text x="0" y="14">Empty circuit</text></svg>"#.into();
-        };
-        let w = (hi.x - lo.x + 2.0 * MARGIN).clamp(1.0, MAX_EXTENT);
-        let h = (hi.y - lo.y + 2.0 * MARGIN).clamp(1.0, MAX_EXTENT);
-        // Draw the circuit as it is, not as it is being edited or simulated.
-        let sim = self.sim.take();
-        let selection = std::mem::replace(&mut self.selection, Selection::None);
-        let drag = std::mem::replace(&mut self.drag, Drag::None);
-        self.printing = true;
-        let theme = Theme::print();
-        let ctx = egui::Context::default();
-        crate::chrome::install(&ctx, false);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))),
-            ..Default::default()
-        };
-        let xf = Xf {
-            origin: Pos2::new(MARGIN - lo.x, MARGIN - lo.y),
-            zoom: 1.0,
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            let painter = ui.painter().clone();
-            self.draw_lines(&painter, &xf, &theme, Hit::Empty);
-            self.draw_components(&painter, &xf, &theme, Hit::Empty);
-            if self.show_current_paths {
-                self.draw_current_paths(&painter, &xf, &theme);
-            }
-        });
-        out.textures_delta.clear();
-        self.printing = false;
-        self.sim = sim;
-        self.selection = selection;
-        self.drag = drag;
-        let mut svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0} {h:.0}" preserveAspectRatio="xMidYMid meet" font-family="IBM Plex Sans, Helvetica Neue, Arial, sans-serif" stroke-linecap="round" stroke-linejoin="round">"#
-        );
-        for clipped in &out.shapes {
-            shape_svg(&clipped.shape, &mut svg);
-        }
-        svg += "</svg>";
-        svg
-    }
-
-    /// The state diagram: one band per recorded component, over time.
-    fn diagram_svg(&self, history: &fluidcraft_sim::History) -> Option<String> {
-        use fluidcraft_sim::TraceKind;
-        let (Some(&t0), Some(&t1)) = (history.times.first(), history.times.last()) else {
-            return None;
-        };
-        if history.traces.is_empty() || t1 <= t0 {
-            return None;
-        }
-        let (label_w, plot_w, band, gap) = (140.0_f32, 860.0_f32, 34.0_f32, 10.0_f32);
-        let n = history.traces.len().min(60);
-        let height = 30.0 + n as f32 * (band + gap) + 20.0;
-        let width = label_w + plot_w + 20.0;
-        let x_of = |t: f32| label_w + (t - t0) / (t1 - t0) * plot_w;
-        let mut svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet" font-family="IBM Plex Sans, Helvetica Neue, Arial, sans-serif" font-size="11">"##
-        );
-        // Time axis: a tick per second (or per tenth for short runs).
-        let span = t1 - t0;
-        let step = if span > 20.0 {
-            5.0
-        } else if span > 2.0 {
-            1.0
-        } else {
-            0.1
-        };
-        let mut t = (t0 / step).ceil() * step;
-        let mut ticks = 0;
-        while t <= t1 && ticks < 200 {
-            let x = x_of(t);
-            let _ = write!(
-                svg,
-                r##"<line x1="{x:.1}" y1="20" x2="{x:.1}" y2="{:.1}" stroke="#dde1e6" stroke-width="0.6"/><text x="{x:.1}" y="14" text-anchor="middle" fill="#555f6b">{t:.1} s</text>"##,
-                height - 20.0
-            );
-            t += step;
-            ticks += 1;
-        }
-        let doc = &self.editor.doc;
-        for (i, trace) in history.traces.iter().take(n).enumerate() {
-            let top = 30.0 + i as f32 * (band + gap);
-            let name = doc
-                .component(trace.id)
-                .map(|c| {
-                    if c.label.is_empty() {
-                        c.kind.display_name().to_string()
-                    } else {
-                        format!("{} {}", c.label, c.kind.display_name())
-                    }
-                })
-                .unwrap_or_default();
-            let (lo, hi) = match trace.kind {
-                TraceKind::Cylinder | TraceKind::Binary => (0.0, 1.0),
-                TraceKind::Valve {
-                    three_position: true,
-                } => (-1.0, 1.0),
-                TraceKind::Valve { .. } => (0.0, 1.0),
-                TraceKind::Voltage => (-10.0, 10.0),
-                _ => {
-                    let max = trace.values.iter().fold(0.0_f32, |m, v| m.max(*v));
-                    let min = trace.values.iter().fold(0.0_f32, |m, v| m.min(*v));
-                    (min, if max > min { max } else { min + 1.0 })
-                }
-            };
-            let y_of = |v: f32| top + band - (v - lo) / (hi - lo) * band;
-            let unit = trace.kind.unit();
-            let _ = write!(
-                svg,
-                r##"<text x="0" y="{:.1}" fill="#1e232a">{}</text><text x="0" y="{:.1}" fill="#555f6b" font-size="9">{}</text><line x1="{label_w}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="#c8cdd3" stroke-width="0.6"/>"##,
-                top + band / 2.0,
-                esc(&name),
-                top + band / 2.0 + 12.0,
-                esc(&format!("{lo:.3} … {hi:.3} {unit}")),
-                top + band,
-                label_w + plot_w,
-                top + band
-            );
-            let stepped = matches!(trace.kind, TraceKind::Binary | TraceKind::Count);
-            let mut pts = String::new();
-            let mut last: Option<f32> = None;
-            // At most ~2 points per drawn unit of width.
-            let stride = (trace.values.len() / 1800).max(1);
-            for (k, (time, v)) in history
-                .times
-                .iter()
-                .zip(&trace.values)
-                .enumerate()
-                .filter(|(k, _)| k % stride == 0)
-                .map(|(_, p)| p)
-                .enumerate()
-            {
-                let _ = k;
-                let (x, y) = (x_of(*time), y_of(*v));
-                if stepped && let Some(ly) = last {
-                    let _ = write!(pts, "{x:.1},{ly:.1} ");
-                }
-                let _ = write!(pts, "{x:.1},{y:.1} ");
-                last = Some(y);
-            }
-            let _ = write!(
-                svg,
-                r##"<polyline points="{pts}" fill="none" stroke="#1d5fb8" stroke-width="1.4"/>"##
-            );
-        }
-        svg += "</svg>";
-        Some(svg)
-    }
-
-    /// Every component with its label, kind, medium and main settings.
-    fn parts_table(&self, media: &fluidcraft_model::Media) -> String {
-        let mut rows: Vec<&Component> = self
-            .editor
-            .doc
-            .components
-            .iter()
-            .filter(|c| {
-                !matches!(
-                    c.kind,
-                    ComponentKind::Junction
-                        | ComponentKind::ElectricSupply
-                        | ComponentKind::ElectricGround
-                )
-            })
-            .collect();
-        rows.sort_by_key(|c| natural(&c.label));
-        let mut html = String::from(
-            r#"<table class="list"><tr><th>Label</th><th>Component</th><th>Medium</th><th>Settings</th></tr>"#,
-        );
-        for c in rows {
-            let medium = match media.of_component(c.id) {
-                Some(fluidcraft_model::Medium::Hydraulic) => "oil",
-                Some(fluidcraft_model::Medium::Pneumatic) => "air",
-                None if c.kind.is_electrical() => "24 V",
-                None => "",
-            };
-            let _ = write!(
-                html,
-                "<tr><td><b>{}</b></td><td>{}</td><td>{medium}</td><td>{}</td></tr>",
-                esc(&c.label),
-                esc(c.kind.display_name()),
-                esc(&settings(&c.kind)),
-            );
-        }
-        html += "</table>";
-        html
-    }
-
-    /// Every line: which port it joins to which.
-    fn connections_table(&self) -> String {
-        let doc = &self.editor.doc;
-        let end = |p: fluidcraft_model::PortRef| {
-            doc.component(p.component)
-                .map(|c| {
-                    let who = if c.label.is_empty() {
-                        c.kind.display_name().to_string()
-                    } else {
-                        c.label.clone()
-                    };
-                    let port = c.kind.ports().get(p.port).map_or("", |d| d.name);
-                    if port.is_empty() {
-                        who
-                    } else {
-                        format!("{who} : {port}")
-                    }
-                })
-                .unwrap_or_default()
-        };
-        let mut rows: Vec<(String, String)> =
-            doc.lines.iter().map(|l| (end(l.a), end(l.b))).collect();
-        rows.sort();
-        let mut html = String::from(r#"<table class="list"><tr><th>From</th><th>To</th></tr>"#);
-        for (a, b) in rows {
-            let _ = write!(
-                html,
-                r#"<tr><td class="mono">{}</td><td class="mono">{}</td></tr>"#,
-                esc(&a),
-                esc(&b)
-            );
-        }
-        html += "</table>";
-        html
-    }
-}
-
-impl FluidApp {
-    /// The Print dialog: what to put on the printout, then the page for the host to open.
+    /// The print preview: the pages as they will come out, the options beside them, and
+    /// Print / Save as PDF.
     pub(crate) fn print_dialog(&mut self, ctx: &egui::Context) -> Option<crate::FileAction> {
         if !self.print_open {
             return None;
         }
         use solidcraft_ui_kit as kit;
         let has_history = self.sim.is_some() || self.last_history.is_some();
-        let mut opts = self.print_options;
+        let mut opts = self.print_options.clone();
+        let printers = self.printers.clone();
+        let mut page = self.print_page;
         let mut open = true;
-        let mut go = false;
-        let mut cancel = false;
+        let (mut print, mut save, mut close) = (false, false, false);
+        let screen = ctx.content_rect();
         kit::Container::new(ctx, kit::Surface::Panel)
-            .window("Print")
-            .id(egui::Id::unique("fluidcraft_print"))
-            .default_pos([ctx.content_rect().center().x - 160.0, 140.0])
-            .default_size([320.0, 300.0])
-            .resizable(false)
+            .window("Print preview")
+            .id(egui::Id::unique("fluidcraft_print_preview"))
+            .default_pos([screen.left() + 60.0, screen.top() + 60.0])
+            .default_size([
+                (screen.width() - 120.0).min(1100.0),
+                (screen.height() - 120.0).min(720.0),
+            ])
+            .resizable(true)
             .collapsible(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("The schematic with a title block, and optionally:");
-                ui.add_space(4.0);
-                ui.add_enabled_ui(has_history, |ui| {
-                    crate::widgets::toggle(ui, &mut opts.diagram, "State diagram");
-                })
-                .response
-                .on_disabled_hover_text("Run a simulation first: the diagram is its record.");
-                crate::widgets::toggle(ui, &mut opts.parts, "Parts list with settings");
-                crate::widgets::toggle(ui, &mut opts.connections, "Connections (port to port)");
-                ui.add_space(6.0);
-                crate::widgets::choice_row(
-                    ui,
-                    &mut opts.paper,
-                    &[(Paper::A4, "A4"), (Paper::A3, "A3")],
-                );
-                crate::widgets::choice_row(
-                    ui,
-                    &mut opts.landscape,
-                    &[(true, "Landscape"), (false, "Portrait")],
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Opens in your browser with its print dialog; choose Save as PDF there \
-                         for a PDF.",
-                    )
-                    .small()
-                    .weak(),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    go = ui.button("Print…").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(230.0);
+                        print_options(ui, &mut opts, has_history, &printers);
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            print = ui
+                                .button(if printers.is_empty() {
+                                    "Print…"
+                                } else {
+                                    "Print"
+                                })
+                                .on_hover_text(if printers.is_empty() {
+                                    "Opens the PDF for printing"
+                                } else {
+                                    "Sends the pages to the printer"
+                                })
+                                .clicked();
+                            save = ui.button("Save as PDF…").clicked();
+                        });
+                        close = ui.button("Close").clicked();
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        self.preview_pages(ui, &opts, &mut page);
+                    });
                 });
             });
-        self.print_options = opts;
-        if !open || cancel {
+        self.print_options = opts.clone();
+        self.print_page = page;
+        if !open || close {
             self.print_open = false;
             return None;
         }
-        if !go {
+        if !(print || save) {
             return None;
         }
-        self.print_open = false;
-        let opts = PrintOptions {
-            diagram: opts.diagram && has_history,
-            ..opts
-        };
-        let html = self.print_html(&opts);
+        let bytes = self.print_pdf(&opts);
         let stem = self
             .doc_name
             .as_deref()
@@ -518,11 +769,179 @@ impl FluidApp {
             })
             .take(60)
             .collect();
-        self.status = "Print page opened in your browser.".into();
-        Some(crate::FileAction::Print {
-            file_name: format!("{stem}-print.html"),
-            html,
+        if save {
+            return Some(crate::FileAction::SavePdf {
+                file_name: format!("{stem}.pdf"),
+                bytes,
+            });
+        }
+        self.status = "Sent to the printer.".into();
+        Some(crate::FileAction::PrintPdf {
+            file_name: format!("{stem}.pdf"),
+            bytes,
+            printer: opts.printer.clone(),
+            copies: opts.copies.clamp(1, MAX_COPIES),
         })
+    }
+
+    /// The preview pane: page navigation and the current page, scaled to fit.
+    fn preview_pages(&mut self, ui: &mut Ui, opts: &PrintOptions, page: &mut usize) {
+        let ctx = ui.ctx().clone();
+        let layout = self.as_printed(|app| app.print_layout(&ctx, opts));
+        let n = layout.pages.len().max(1);
+        *page = (*page).min(n - 1);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(*page > 0, egui::Button::new("◀")).clicked() {
+                *page -= 1;
+            }
+            ui.label(format!("Page {} of {n}", *page + 1));
+            if ui
+                .add_enabled(*page + 1 < n, egui::Button::new("▶"))
+                .clicked()
+            {
+                *page += 1;
+            }
+            ui.label(
+                egui::RichText::new(match layout.pages.get(*page) {
+                    Some(PageKind::Schematic) => "Schematic",
+                    Some(PageKind::Diagram { .. }) => "State diagram",
+                    Some(PageKind::Parts { .. }) => "Parts list",
+                    Some(PageKind::Connections { .. }) => "Connections",
+                    None => "",
+                })
+                .weak(),
+            );
+        });
+        let avail = ui.available_rect_before_wrap();
+        let aspect = layout.size.x / layout.size.y.max(1.0);
+        let mut w = (avail.width() - 16.0).max(80.0);
+        let mut h = w / aspect;
+        if h > avail.height() - 16.0 {
+            h = (avail.height() - 16.0).max(60.0);
+            w = h * aspect;
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(w + 16.0, h + 16.0), egui::Sense::hover());
+        let paper = Rect::from_center_size(rect.center(), vec2(w, h));
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        painter.rect_filled(
+            paper.translate(vec2(2.0, 3.0)),
+            0.0,
+            Color32::from_black_alpha(60),
+        );
+        let index = *page;
+        self.as_printed(|app| {
+            app.draw_page(
+                &painter.with_clip_rect(paper.intersect(painter.clip_rect())),
+                paper,
+                &layout,
+                index,
+            )
+        });
+    }
+}
+
+/// The options column of the preview.
+fn print_options(ui: &mut Ui, opts: &mut PrintOptions, has_history: bool, printers: &[String]) {
+    ui.label(egui::RichText::new("Include").strong());
+    ui.label(
+        egui::RichText::new("The schematic with a title block, and:")
+            .small()
+            .weak(),
+    );
+    ui.add_enabled_ui(has_history, |ui| {
+        crate::widgets::toggle(ui, &mut opts.diagram, "State diagram");
+    })
+    .response
+    .on_disabled_hover_text("Run a simulation first: the diagram is its record.");
+    crate::widgets::toggle(ui, &mut opts.parts, "Parts list with settings");
+    crate::widgets::toggle(ui, &mut opts.connections, "Connections");
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("Paper").strong());
+    crate::widgets::choice_row(ui, &mut opts.paper, &[(Paper::A4, "A4"), (Paper::A3, "A3")]);
+    crate::widgets::choice_row(
+        ui,
+        &mut opts.landscape,
+        &[(true, "Landscape"), (false, "Portrait")],
+    );
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("Printer").strong());
+    if printers.is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "No printers found here: Print opens the PDF so you can print it from your \
+                 PDF viewer or browser.",
+            )
+            .small()
+            .weak(),
+        );
+    } else {
+        let shown = opts
+            .printer
+            .clone()
+            .unwrap_or_else(|| "System default".into());
+        egui::ComboBox::from_id_salt("print_printer")
+            .selected_text(shown)
+            .width(210.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(opts.printer.is_none(), "System default")
+                    .clicked()
+                {
+                    opts.printer = None;
+                }
+                for p in printers {
+                    let on = opts.printer.as_deref() == Some(p.as_str());
+                    if ui.selectable_label(on, p).clicked() {
+                        opts.printer = Some(p.clone());
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label("Copies");
+            ui.add(egui::DragValue::new(&mut opts.copies).range(1..=MAX_COPIES));
+        });
+    }
+}
+
+/// Split rows of the given heights into pages of at most `room` points each.
+fn paginate(
+    pages: &mut Vec<PageKind>,
+    heights: impl Iterator<Item = f32>,
+    room: f32,
+    page: impl Fn(usize, usize) -> PageKind,
+) {
+    let mut from = 0;
+    let mut used = 0.0;
+    let mut count = 0;
+    for (i, h) in heights.enumerate() {
+        if used + h > room && i > from {
+            pages.push(page(from, i));
+            from = i;
+            used = 0.0;
+        }
+        used += h;
+        count = i + 1;
+    }
+    if count > from {
+        pages.push(page(from, count));
+    }
+}
+
+/// The value range a diagram row is drawn over.
+fn trace_range(trace: &fluidcraft_sim::Trace) -> (f32, f32) {
+    use fluidcraft_sim::TraceKind;
+    match trace.kind {
+        TraceKind::Cylinder | TraceKind::Binary => (0.0, 1.0),
+        TraceKind::Valve {
+            three_position: true,
+        } => (-1.0, 1.0),
+        TraceKind::Valve { .. } => (0.0, 1.0),
+        TraceKind::Voltage => (-10.0, 10.0),
+        _ => {
+            let max = trace.values.iter().fold(0.0_f32, |m, v| m.max(*v));
+            let min = trace.values.iter().fold(0.0_f32, |m, v| m.min(*v));
+            (min, if max > min { max } else { min + 1.0 })
+        }
     }
 }
 
@@ -694,261 +1113,66 @@ fn today() -> String {
     }
 }
 
-/// Escape text for HTML and SVG.
-pub(crate) fn esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-fn color(c: Color32) -> Option<String> {
-    if c.a() == 0 {
-        return None;
-    }
-    let [r, g, b, a] = c.to_srgba_unmultiplied();
-    Some(if a == 255 {
-        format!("#{r:02x}{g:02x}{b:02x}")
-    } else {
-        format!("rgba({r},{g},{b},{:.3})", f32::from(a) / 255.0)
-    })
-}
-
-fn stroke_attr(width: f32, c: Color32) -> String {
-    match color(c) {
-        Some(col) if width > 0.0 => format!(r#" stroke="{col}" stroke-width="{width:.2}""#),
-        _ => r#" stroke="none""#.into(),
-    }
-}
-
-fn fill_attr(c: Color32) -> String {
-    match color(c) {
-        Some(col) => format!(r#" fill="{col}""#),
-        None => r#" fill="none""#.into(),
-    }
-}
-
-/// One egui shape as SVG.
-fn shape_svg(shape: &Shape, out: &mut String) {
-    match shape {
-        Shape::Vec(list) => list.iter().for_each(|s| shape_svg(s, out)),
-        Shape::LineSegment { points, stroke } => {
-            let _ = write!(
-                out,
-                r#"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}"{}/>"#,
-                points[0].x,
-                points[0].y,
-                points[1].x,
-                points[1].y,
-                stroke_attr(stroke.width, stroke.color)
-            );
-        }
-        Shape::Path(p) => {
-            let pts: Vec<String> = p
-                .points
-                .iter()
-                .map(|q| format!("{:.2},{:.2}", q.x, q.y))
-                .collect();
-            let stroke_color = match p.stroke.color {
-                egui::epaint::ColorMode::Solid(c) => c,
-                egui::epaint::ColorMode::UV(_) => Color32::TRANSPARENT,
-            };
-            let tag = if p.closed { "polygon" } else { "polyline" };
-            let fill = if p.closed {
-                fill_attr(p.fill)
-            } else {
-                r#" fill="none""#.into()
-            };
-            let _ = write!(
-                out,
-                r#"<{tag} points="{}"{fill}{}/>"#,
-                pts.join(" "),
-                stroke_attr(p.stroke.width, stroke_color)
-            );
-        }
-        Shape::Circle(c) => {
-            let _ = write!(
-                out,
-                r#"<circle cx="{:.2}" cy="{:.2}" r="{:.2}"{}{}/>"#,
-                c.center.x,
-                c.center.y,
-                c.radius,
-                fill_attr(c.fill),
-                stroke_attr(c.stroke.width, c.stroke.color)
-            );
-        }
-        Shape::Ellipse(e) => {
-            let _ = write!(
-                out,
-                r#"<ellipse cx="{:.2}" cy="{:.2}" rx="{:.2}" ry="{:.2}"{}{}/>"#,
-                e.center.x,
-                e.center.y,
-                e.radius.x,
-                e.radius.y,
-                fill_attr(e.fill),
-                stroke_attr(e.stroke.width, e.stroke.color)
-            );
-        }
-        Shape::Rect(r) => {
-            let radius = f32::from(r.corner_radius.nw);
-            let _ = write!(
-                out,
-                r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{radius:.1}"{}{}/>"#,
-                r.rect.min.x,
-                r.rect.min.y,
-                r.rect.width(),
-                r.rect.height(),
-                fill_attr(r.fill),
-                stroke_attr(r.stroke.width, r.stroke.color)
-            );
-        }
-        Shape::Text(t) => {
-            let section = t.galley.job.sections.first();
-            let size = section.map_or(10.0, |s| s.format.font_id.size);
-            let col = t
-                .override_text_color
-                .or_else(|| section.map(|s| s.format.color))
-                .unwrap_or(t.fallback_color);
-            let col = if col == Color32::PLACEHOLDER {
-                t.fallback_color
-            } else {
-                col
-            };
-            let Some(fill) = color(col) else {
-                return;
-            };
-            for row in &t.galley.rows {
-                let (Some(first), Some(last)) = (row.row.glyphs.first(), row.row.glyphs.last())
-                else {
-                    continue;
-                };
-                let text: String = row.row.glyphs.iter().map(|g| g.chr).collect();
-                if text.trim().is_empty() {
-                    continue;
-                }
-                let x = t.pos.x + row.pos.x + first.pos.x;
-                let y = t.pos.y + row.pos.y + first.pos.y;
-                let width = last.pos.x + last.advance_width - first.pos.x;
-                let _ = write!(
-                    out,
-                    r#"<text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" fill="{fill}" textLength="{width:.2}" lengthAdjust="spacingAndGlyphs">{}</text>"#,
-                    esc(&text)
-                );
-            }
-        }
-        Shape::QuadraticBezier(b) => {
-            let [p0, p1, p2] = b.points;
-            let stroke_color = match b.stroke.color {
-                egui::epaint::ColorMode::Solid(c) => c,
-                egui::epaint::ColorMode::UV(_) => Color32::TRANSPARENT,
-            };
-            let _ = write!(
-                out,
-                r#"<path d="M{:.2},{:.2} Q{:.2},{:.2} {:.2},{:.2}"{}{}/>"#,
-                p0.x,
-                p0.y,
-                p1.x,
-                p1.y,
-                p2.x,
-                p2.y,
-                if b.closed {
-                    fill_attr(b.fill)
-                } else {
-                    r#" fill="none""#.into()
-                },
-                stroke_attr(b.stroke.width, stroke_color)
-            );
-        }
-        Shape::CubicBezier(b) => {
-            let [p0, p1, p2, p3] = b.points;
-            let stroke_color = match b.stroke.color {
-                egui::epaint::ColorMode::Solid(c) => c,
-                egui::epaint::ColorMode::UV(_) => Color32::TRANSPARENT,
-            };
-            let _ = write!(
-                out,
-                r#"<path d="M{:.2},{:.2} C{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}"{}{}/>"#,
-                p0.x,
-                p0.y,
-                p1.x,
-                p1.y,
-                p2.x,
-                p2.y,
-                p3.x,
-                p3.y,
-                if b.closed {
-                    fill_attr(b.fill)
-                } else {
-                    r#" fill="none""#.into()
-                },
-                stroke_attr(b.stroke.width, stroke_color)
-            );
-        }
-        // Meshes (gradients), bands and callbacks are not used by the circuit drawing.
-        Shape::Noop | Shape::Mesh(_) | Shape::Band(_) | Shape::Callback(_) => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn every_example_prints_a_complete_page() {
+    fn every_example_lays_out_and_prints_a_pdf() {
         for (name, doc) in fluidcraft_model::examples::all() {
             let mut app = FluidApp::new();
             app.load(doc, Some(name.into()));
             app.refresh_routes();
-            let html = app.print_html(&PrintOptions {
+            let opts = PrintOptions {
                 connections: true,
                 ..PrintOptions::default()
-            });
-            assert!(html.starts_with("<!doctype html>"), "{name}");
-            assert!(html.contains("<svg") && html.contains("</svg>"), "{name}");
+            };
+            let pdf = app.print_pdf(&opts);
+            assert!(pdf.starts_with(b"%PDF-"), "{name}");
+            let text = String::from_utf8_lossy(&pdf);
             assert!(
-                html.contains("Parts list") && html.contains("Connections"),
-                "{name}"
+                text.contains("/Type3"),
+                "{name}: the interface face is embedded"
             );
             assert!(
-                html.matches("<polyline").count() + html.matches("<line").count() > 0,
-                "{name}"
+                text.contains("/ToUnicode"),
+                "{name}: its text stays searchable"
             );
-            // Every labelled component appears in the parts list.
-            for c in &app.editor.doc.components {
-                if !c.label.is_empty()
-                    && !matches!(
-                        c.kind,
-                        ComponentKind::Junction
-                            | ComponentKind::ElectricSupply
-                            | ComponentKind::ElectricGround
-                    )
-                {
-                    assert!(
-                        html.contains(&format!("<b>{}</b>", esc(&c.label))),
-                        "{name}: {}",
-                        c.label
-                    );
-                }
-            }
+            // Schematic, parts list and connections, at least.
+            let pages =
+                text.matches("/Type /Page\n").count() + text.matches("/Type /Page ").count();
+            assert!(
+                pages >= 3 || text.matches("/MediaBox").count() >= 3,
+                "{name}: {pages} pages"
+            );
             assert!(!app.printing, "printing state restored");
         }
     }
 
     #[test]
-    fn hostile_text_is_escaped() {
-        let mut app = FluidApp::new();
-        app.editor.doc.title = "<script>alert(1)</script> & \"x\"".into();
-        let html = app.print_html(&PrintOptions::default());
-        assert!(!html.contains("<script>alert"));
-        assert!(html.contains("&lt;script&gt;"));
+    fn long_lists_continue_on_more_pages() {
+        let mut pages = Vec::new();
+        paginate(
+            &mut pages,
+            std::iter::repeat_n(14.0, 100),
+            140.0,
+            |from, to| PageKind::Parts { from, to },
+        );
+        assert_eq!(pages.len(), 10);
+        assert_eq!(pages.first(), Some(&PageKind::Parts { from: 0, to: 10 }));
+        assert_eq!(pages.last(), Some(&PageKind::Parts { from: 90, to: 100 }));
+        // A row taller than a page still gets a page of its own.
+        let mut pages = Vec::new();
+        paginate(&mut pages, [500.0, 10.0].into_iter(), 100.0, |from, to| {
+            PageKind::Parts { from, to }
+        });
+        assert_eq!(
+            pages,
+            vec![
+                PageKind::Parts { from: 0, to: 1 },
+                PageKind::Parts { from: 1, to: 2 }
+            ]
+        );
     }
 
     #[test]
@@ -964,34 +1188,41 @@ mod tests {
 mod sample {
     use super::*;
 
-    /// `FLUIDCRAFT_PRINT_OUT=page.html cargo test -p fluidcraft-ui-egui print_sample -- --ignored`
+    /// `FLUIDCRAFT_PDF_OUT=out.pdf cargo test -p fluidcraft-ui-egui pdf_sample -- --ignored`
     #[test]
-    #[ignore = "writes a sample page"]
-    fn print_sample() {
-        let Ok(out) = std::env::var("FLUIDCRAFT_PRINT_OUT") else {
+    #[ignore = "writes a sample PDF"]
+    fn pdf_sample() {
+        let Ok(out) = std::env::var("FLUIDCRAFT_PDF_OUT") else {
             return;
         };
         let (name, doc) = fluidcraft_model::examples::all()
             .into_iter()
             .find(|(n, _)| n.contains("start / stop"))
             .expect("example");
+        let start = doc
+            .components
+            .iter()
+            .find(|c| c.label == "S1")
+            .map(|c| c.id)
+            .expect("S1");
         let mut app = FluidApp::new();
         app.load(doc, Some(format!("{name}.fluidcraft.json")));
         app.refresh_routes();
         app.start_simulation();
         if let Some(s) = app.sim.as_mut() {
-            let start = s
-                .sim
-                .view(fluidcraft_model::ComponentId(0))
-                .eq(&fluidcraft_sim::PartView::None);
-            let _ = start;
             s.sim.advance(0.3);
+            s.sim.set_pressed(start, true, true);
+            s.sim.advance(0.2);
+            s.sim.set_pressed(start, true, false);
+            for _ in 0..30 {
+                s.sim.advance(0.1);
+            }
         }
         app.stop_simulation();
-        let html = app.print_html(&PrintOptions {
+        let pdf = app.print_pdf(&PrintOptions {
             connections: true,
             ..PrintOptions::default()
         });
-        std::fs::write(out, html).expect("write");
+        std::fs::write(out, pdf).expect("write");
     }
 }

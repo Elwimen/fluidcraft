@@ -17,6 +17,8 @@ solidcraft-ui-text.workspace = true
 solidcraft-ui-registry.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+pdf-writer = "0.15"
+skrifa = "0.44"
 
 [lints]
 workspace = true

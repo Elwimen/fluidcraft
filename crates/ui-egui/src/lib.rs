@@ -20,6 +20,7 @@ mod edit;
 mod glyphs;
 mod library_place;
 mod markdown;
+mod pdf;
 mod print;
 mod properties_place;
 mod widgets;
@@ -56,10 +57,18 @@ pub enum FileAction {
         file_name: String,
         text: String,
     },
-    /// Open this page for printing (it calls the browser's print dialog itself).
-    Print {
+    /// Save the printout as a PDF file (ask where).
+    SavePdf {
         file_name: String,
-        html: String,
+        bytes: Vec<u8>,
+    },
+    /// Print the printout: to `printer` (`None`: the default) where the host can print,
+    /// otherwise open the PDF for the user to print.
+    PrintPdf {
+        file_name: String,
+        bytes: Vec<u8>,
+        printer: Option<String>,
+        copies: u32,
     },
 }
 
@@ -181,6 +190,10 @@ pub struct FluidApp {
     pub(crate) printing: bool,
     pub(crate) print_open: bool,
     pub(crate) print_options: print::PrintOptions,
+    /// The page shown in the print preview.
+    pub(crate) print_page: usize,
+    /// Printers the host can print to (desktop with a print service).
+    pub(crate) printers: Vec<String>,
     /// The in-app Assistant (desktop: the host offers the agents).
     pub(crate) assistant: assistant::Assistant,
     /// Text a command put on the system clipboard, handed to egui on the next frame.
@@ -248,6 +261,8 @@ impl FluidApp {
             printing: false,
             print_open: false,
             print_options: print::PrintOptions::default(),
+            print_page: 0,
+            printers: Vec::new(),
             pending_copy: None,
         }
     }

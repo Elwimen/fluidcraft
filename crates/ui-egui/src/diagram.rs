@@ -88,14 +88,14 @@ fn scale(trace: &Trace) -> (f32, f32, Vec<(f32, String)>) {
 }
 
 impl FluidApp {
-    fn row_visible(&self, trace: &Trace) -> bool {
+    pub(crate) fn row_visible(&self, trace: &Trace) -> bool {
         self.diagram_rows
             .get(&trace.id)
             .copied()
             .unwrap_or_else(|| shown_by_default(trace.kind))
     }
 
-    fn component_name(&self, id: ComponentId) -> String {
+    pub(crate) fn component_name(&self, id: ComponentId) -> String {
         self.editor
             .doc
             .component(id)
