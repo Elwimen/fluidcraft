@@ -327,6 +327,7 @@ impl FluidApp {
                     "Arrange",
                     &[
                         ("rotate", "Rotate", "rotate", editing && comps, false),
+                        ("line_tool", "Line", "line", editing, self.line_tool),
                         ("tidy", "Tidy lines", "tidy", editing, false),
                         ("delete", "Delete", "delete", editing && any, false),
                         ("select_all", "Select all", "select_all", editing, false),
@@ -917,6 +918,7 @@ impl FluidApp {
             "delete" if editing => self.delete_selection(),
             "select_all" if editing => self.select_all(),
             "tidy" if editing => self.tidy_now(),
+            "line_tool" if editing => self.set_line_tool(!self.line_tool),
             "start" if editing => self.start_simulation(),
             "pause" => self.toggle_pause(),
             "step" => {

@@ -1195,16 +1195,17 @@ mod sample {
         let Ok(out) = std::env::var("FLUIDCRAFT_PDF_OUT") else {
             return;
         };
+        let wanted =
+            std::env::var("FLUIDCRAFT_PDF_EXAMPLE").unwrap_or_else(|_| "start / stop".into());
         let (name, doc) = fluidcraft_model::examples::all()
             .into_iter()
-            .find(|(n, _)| n.contains("start / stop"))
+            .find(|(n, _)| n.contains(wanted.as_str()))
             .expect("example");
         let start = doc
             .components
             .iter()
             .find(|c| c.label == "S1")
-            .map(|c| c.id)
-            .expect("S1");
+            .map_or(fluidcraft_model::ComponentId(0), |c| c.id);
         let mut app = FluidApp::new();
         app.load(doc, Some(format!("{name}.fluidcraft.json")));
         app.refresh_routes();

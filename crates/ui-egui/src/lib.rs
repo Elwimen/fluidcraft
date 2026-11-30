@@ -19,6 +19,7 @@ mod diagram;
 mod edit;
 mod glyphs;
 mod library_place;
+mod line_tool;
 mod markdown;
 mod pdf;
 mod print;
@@ -121,6 +122,9 @@ pub struct FluidApp {
     pub(crate) selection: Selection,
     pub(crate) drag: Drag,
     pub(crate) placing: Option<ComponentKind>,
+    /// The Line tool is on, and the line it is drawing.
+    pub(crate) line_tool: bool,
+    pub(crate) line_draft: line_tool::LineDraft,
     /// Valve whose manual actuator is held, and whether on its left side.
     pub(crate) pressed: Option<(ComponentId, bool)>,
     pub(crate) status: String,
@@ -221,6 +225,8 @@ impl FluidApp {
             selection: Selection::None,
             drag: Drag::None,
             placing: None,
+            line_tool: false,
+            line_draft: line_tool::LineDraft::default(),
             pressed: None,
             status: "Ready. Pick a component in the library, or press F5 to simulate.".into(),
             doc_name: None,
@@ -334,6 +340,8 @@ impl FluidApp {
 
     pub(crate) fn start_simulation(&mut self) {
         self.placing = None;
+        self.line_tool = false;
+        self.line_draft = line_tool::LineDraft::default();
         self.drag = Drag::None;
         self.ribbon_tab = chrome::Tab::Simulate;
         let sim = Simulation::new(&self.editor.doc);
@@ -413,7 +421,7 @@ impl FluidApp {
         if !text_focus && self.sim.is_none() {
             self.clipboard_shortcuts(ctx);
         }
-        let (undo, redo, f5, space, del, rot, esc) = ctx.input_mut(|i| {
+        let (undo, redo, f5, space, del, rot, esc, line_key) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&cmd(Key::Z)),
                 i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y)),
@@ -424,8 +432,12 @@ impl FluidApp {
                         || i.consume_key(Modifiers::NONE, Key::Backspace)),
                 !text_focus && i.consume_key(Modifiers::NONE, Key::R),
                 i.consume_key(Modifiers::NONE, Key::Escape),
+                !text_focus && i.consume_key(Modifiers::NONE, Key::L),
             )
         });
+        if line_key && self.sim.is_none() {
+            self.set_line_tool(!self.line_tool);
+        }
         if undo {
             self.undo();
         }
@@ -444,7 +456,15 @@ impl FluidApp {
         if rot {
             self.rotate_selection();
         }
-        if esc {
+        if esc && self.line_tool {
+            // Esc ends the line being drawn, then the tool.
+            if self.line_draft.from.is_some() {
+                self.line_draft = line_tool::LineDraft::default();
+                self.status = "Line cancelled.".into();
+            } else {
+                self.set_line_tool(false);
+            }
+        } else if esc {
             self.placing = None;
             self.drag = Drag::None;
             self.selection = Selection::None;

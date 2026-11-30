@@ -95,6 +95,7 @@ const MASTERS: &[(&str, &str, &str)] = &[
     master!("reset", "M48 18A20 20 0 1 0 52 36M48 8L48 18L38 18"),
     // Editing.
     master!("rotate", "M50 30A18 18 0 1 1 40 15M40 6L40 16L50 16"),
+    master!("line", "M12 52L12 30L52 30L52 12M8 52L16 52M48 12L56 12"),
     master!(
         "tidy",
         "M10 50L10 32L54 32L54 14M6 18L14 10M18 22L26 14M38 54L46 46M50 54L58 46"

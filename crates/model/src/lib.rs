@@ -16,6 +16,7 @@ pub mod document;
 pub mod electric;
 pub mod examples;
 pub mod geom;
+pub mod linekind;
 pub mod media;
 pub mod valve;
 
@@ -26,6 +27,7 @@ pub use component::{
 pub use document::{Component, ComponentId, Document, Line, LineId, Medium, PortRef};
 pub use electric::{ContactOperation, ProximitySensor};
 pub use geom::Point;
+pub use linekind::LineKind;
 pub use media::Media;
 pub use valve::{Actuator, Centre, Exhaust, ValveSpec, Ways};
 

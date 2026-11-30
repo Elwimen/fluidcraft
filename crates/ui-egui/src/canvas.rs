@@ -127,6 +127,12 @@ impl FluidApp {
             self.draw_current_paths(&painter, &xf, theme);
         }
         self.draw_overlays(&painter, &xf, theme, hover, hit);
+        if self.line_tool {
+            self.draw_line_tool(&painter, &xf, theme, hover, hit);
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+        }
 
         if self.editor.doc.components.is_empty() && self.placing.is_none() {
             painter.text(
@@ -439,6 +445,9 @@ impl FluidApp {
     fn edit_input(&mut self, ui: &Ui, response: &egui::Response, xf: &Xf, hit: Hit) {
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         if let Some(kind) = self.placing.clone() {
+            // Placing a part ends the Line tool.
+            self.line_tool = false;
+            self.line_draft = crate::line_tool::LineDraft::default();
             // Works for click-to-place and for a drag that started in the library.
             let (released, latest) =
                 ui.input(|i| (i.pointer.primary_released(), i.pointer.latest_pos()));
@@ -450,6 +459,10 @@ impl FluidApp {
                 let shift = ui.input(|i| i.modifiers.shift);
                 self.place(kind, xf.to_sheet(p).snapped(), shift);
             }
+            return;
+        }
+        if self.line_tool {
+            self.line_tool_input(ui, response, xf, hit);
             return;
         }
         let shift = ui.input(|i| i.modifiers.shift);
@@ -785,7 +798,12 @@ impl FluidApp {
 
     /// The line under sheet point `p` (within `tol`), and the point on it nearest to `p`,
     /// snapped to the grid along the segment.
-    fn line_point(&self, p: Point, tol: f32, skip: Option<ComponentId>) -> Option<(LineId, Point)> {
+    pub(crate) fn line_point(
+        &self,
+        p: Point,
+        tol: f32,
+        skip: Option<ComponentId>,
+    ) -> Option<(LineId, Point)> {
         let mut best: Option<(f32, LineId, Point)> = None;
         for l in &self.editor.doc.lines {
             if skip.is_some_and(|c| l.touches(c)) {
@@ -816,6 +834,8 @@ impl FluidApp {
         // Air or oil per port, for the lines' colours while editing.
         let media = self.editor.doc.media();
         let oil = |p: PortRef| media.of_port(p) == Some(fluidcraft_model::Medium::Hydraulic);
+        // Working, pilot, drain line, wire or signal: each in its ISO 1219 style.
+        let kinds = self.editor.doc.line_kinds();
         for l in &self.editor.doc.lines {
             let Some(pts) = self.line_route(l) else {
                 continue;
@@ -835,10 +855,16 @@ impl FluidApp {
                     Stroke::new((width + 3.0) * xf.zoom.min(2.0), c.gamma_multiply(0.45)),
                 ));
             }
-            painter.add(egui::Shape::line(
+            crate::line_tool::stroke_kind(
+                painter,
                 screen,
                 Stroke::new((width * xf.zoom).clamp(1.0, 5.0), color),
-            ));
+                kinds
+                    .get(&l.id)
+                    .copied()
+                    .unwrap_or(fluidcraft_model::LineKind::Working),
+                xf.zoom,
+            );
         }
         // Branch points: ports with three or more line ends get a dot.
         let mut ends: std::collections::HashMap<PortRef, usize> = std::collections::HashMap::new();
