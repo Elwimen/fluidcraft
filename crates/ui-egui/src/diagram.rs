@@ -9,6 +9,10 @@ use fluidcraft_sim::{History, Trace, TraceKind};
 use crate::{FileAction, FluidApp, Theme};
 
 const ROW_HEIGHT: f32 = 44.0;
+/// Range a row can be dragged to, and the height of its drag handle.
+const MIN_ROW: f32 = 24.0;
+const MAX_ROW: f32 = 400.0;
+const HANDLE: f32 = 6.0;
 const LABEL_WIDTH: f32 = 110.0;
 
 /// A tick spacing that leaves at least `min_px` between ticks.
@@ -117,6 +121,7 @@ impl FluidApp {
         let mut window = self.diagram_window;
         let mut changes: Vec<(ComponentId, bool)> = Vec::new();
         let mut export = false;
+        let mut reset_heights = false;
         let Some(history) = self.history() else {
             return;
         };
@@ -135,6 +140,13 @@ impl FluidApp {
                 }
                 if ui.button("None").clicked() {
                     changes.extend(history.traces.iter().map(|t| (t.id, false)));
+                }
+                if ui
+                    .button("Reset heights")
+                    .on_hover_text("Every row back to its normal height")
+                    .clicked()
+                {
+                    reset_heights = true;
                 }
                 ui.separator();
                 egui::ScrollArea::vertical()
@@ -161,6 +173,9 @@ impl FluidApp {
         });
         let csv = export.then(|| history.to_csv(|t| self.component_name(t.id)));
         self.diagram_window = window;
+        if reset_heights {
+            self.diagram_heights.clear();
+        }
         for (id, on) in changes {
             self.diagram_rows.insert(id, on);
         }
@@ -180,12 +195,39 @@ impl FluidApp {
         let Some(history) = self.history() else {
             return;
         };
-        egui::ScrollArea::vertical()
+        let resized = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| self.diagram_rows(ui, theme, history));
+            .show(ui, |ui| self.diagram_rows(ui, theme, history))
+            .inner;
+        for (id, height) in resized {
+            match height {
+                Some(h) => {
+                    self.diagram_heights.insert(id, h.clamp(MIN_ROW, MAX_ROW));
+                }
+                None => {
+                    self.diagram_heights.remove(&id);
+                }
+            }
+        }
     }
 
-    fn diagram_rows(&self, ui: &mut Ui, theme: &Theme, history: &History) {
+    /// A row's height: dragged to, or the normal one.
+    fn row_height(&self, id: ComponentId) -> f32 {
+        self.diagram_heights
+            .get(&id)
+            .copied()
+            .unwrap_or(ROW_HEIGHT)
+            .clamp(MIN_ROW, MAX_ROW)
+    }
+
+    /// Draw the rows; returns the rows resized this frame (`None`: back to normal).
+    fn diagram_rows(
+        &self,
+        ui: &mut Ui,
+        theme: &Theme,
+        history: &History,
+    ) -> Vec<(ComponentId, Option<f32>)> {
+        let mut resized = Vec::new();
         let window = self.diagram_window.max(0.1);
         let t_last = history.times.last().copied().unwrap_or(0.0);
         let t_end = t_last.max(window);
@@ -197,14 +239,43 @@ impl FluidApp {
             .collect();
         if traces.is_empty() {
             ui.label(egui::RichText::new("Nothing to show: pick rows in the Show menu.").weak());
-            return;
+            return resized;
         }
         let width = ui.available_width();
         let plot_w = (width - LABEL_WIDTH - 8.0).max(40.0);
         let step = tick_step(window, plot_w, 70.0);
         let x_of = |rect: Rect, t: f32| rect.left() + (t - t_start) / window * rect.width();
         for trace in traces {
-            let (row, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+            let height = self.row_height(trace.id);
+            let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            // The row's bottom edge: drag to resize, double-click for the normal height.
+            let edge = Rect::from_min_max(
+                pos2(row.left(), row.bottom() - HANDLE / 2.0),
+                pos2(row.right(), row.bottom() + HANDLE / 2.0),
+            );
+            let handle = ui.interact(
+                edge,
+                ui.make_persistent_id(("diagram_row_edge", trace.id)),
+                Sense::click_and_drag(),
+            );
+            if handle.hovered() || handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                ui.painter().line_segment(
+                    [
+                        pos2(row.left() + LABEL_WIDTH, row.bottom()),
+                        pos2(row.right() - 8.0, row.bottom()),
+                    ],
+                    Stroke::new(2.0, theme.selected),
+                );
+            }
+            if handle.double_clicked() {
+                resized.push((trace.id, None));
+            } else if handle.dragged() {
+                let dy = handle.drag_delta().y;
+                if dy != 0.0 {
+                    resized.push((trace.id, Some(height + dy)));
+                }
+            }
             let painter = ui.painter_at(row);
             painter.text(
                 pos2(row.left() + 4.0, row.center().y),
@@ -287,6 +358,7 @@ impl FluidApp {
             t += step;
             guard += 1;
         }
+        resized
     }
 }
 
@@ -314,6 +386,21 @@ fn series(history: &History, values: &[f32], t0: f32, t1: f32, width: f32) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_keep_their_dragged_height_within_bounds() {
+        let mut app = crate::FluidApp::new();
+        let id = ComponentId(7);
+        assert_eq!(app.row_height(id), ROW_HEIGHT, "normal height");
+        app.diagram_heights.insert(id, 120.0);
+        assert_eq!(app.row_height(id), 120.0);
+        app.diagram_heights.insert(id, 5000.0);
+        assert_eq!(app.row_height(id), MAX_ROW, "no taller than the maximum");
+        app.diagram_heights.insert(id, -3.0);
+        assert_eq!(app.row_height(id), MIN_ROW, "no shorter than the minimum");
+        app.diagram_heights.clear();
+        assert_eq!(app.row_height(id), ROW_HEIGHT, "reset");
+    }
 
     #[test]
     fn thinning_keeps_the_window_and_the_newest_sample() {

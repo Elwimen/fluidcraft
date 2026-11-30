@@ -126,6 +126,8 @@ pub struct FluidApp {
     pub(crate) diagram_window: f32,
     /// State diagram rows the user switched on or off (others use the default).
     pub(crate) diagram_rows: std::collections::HashMap<ComponentId, bool>,
+    /// Rows of the state diagram dragged to another height.
+    pub(crate) diagram_heights: std::collections::HashMap<ComponentId, f32>,
     /// A file action raised outside the menu (diagram export), returned from [`Self::ui`].
     pub(crate) pending_action: Option<FileAction>,
     /// The diagram of the last run, kept after the simulation stops.
@@ -216,6 +218,7 @@ impl FluidApp {
             show_diagram: true,
             diagram_window: 10.0,
             diagram_rows: std::collections::HashMap::new(),
+            diagram_heights: std::collections::HashMap::new(),
             pending_action: None,
             last_history: None,
             clipboard: None,
