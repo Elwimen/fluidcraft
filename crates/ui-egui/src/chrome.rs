@@ -1039,7 +1039,13 @@ impl FluidApp {
                     ui.label(format!("{:.0} %", self.view.zoom * 100.0));
                     if let Some(s) = &mut self.sim {
                         ui.separator();
-                        ui.add_sized(vec2(240.0, t.control_height), |ui: &mut Ui| {
+                        // The kit's slider expects left-to-right (rail, then value box); in
+                        // this right-to-left strip it would draw the value over a second
+                        // handle, so it gets a left-to-right area of its own.
+                        ui.allocate_ui_with_layout(
+                            vec2(240.0, t.control_height),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
                             kit::slider(
                                 ui,
                                 &mut s.speed,
@@ -1049,7 +1055,8 @@ impl FluidApp {
                                     ..Default::default()
                                 },
                             )
-                        });
+                        },
+                        );
                         ui.label("Speed");
                     }
                 });
