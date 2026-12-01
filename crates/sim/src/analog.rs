@@ -41,6 +41,253 @@ struct Driver {
     volts: f64,
 }
 
+/// How autotuned gains follow from the relay test's ultimate gain Ku and period Tu
+/// (textbook rules: Ziegler and Nichols 1942; the "some" and "no overshoot" variants;
+/// Tyreus and Luyben 1992).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TuningRule {
+    /// Fast, about a quarter decay ratio: Kp = 0.6 Ku, Ti = Tu/2, Td = Tu/8.
+    ZieglerNichols,
+    /// Kp = Ku/3, Ti = Tu/2, Td = Tu/3.
+    #[default]
+    SomeOvershoot,
+    /// Kp = 0.2 Ku, Ti = Tu/2, Td = Tu/3.
+    NoOvershoot,
+    /// Robust, slow integral: Kp = Ku/2.2, Ti = 2.2 Tu, Td = Tu/6.3.
+    TyreusLuyben,
+}
+
+impl TuningRule {
+    pub const ALL: [TuningRule; 4] = [
+        TuningRule::ZieglerNichols,
+        TuningRule::SomeOvershoot,
+        TuningRule::NoOvershoot,
+        TuningRule::TyreusLuyben,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TuningRule::ZieglerNichols => "Ziegler-Nichols (fast)",
+            TuningRule::SomeOvershoot => "Some overshoot",
+            TuningRule::NoOvershoot => "No overshoot",
+            TuningRule::TyreusLuyben => "Tyreus-Luyben (robust)",
+        }
+    }
+
+    /// The rule's name in tools and files.
+    pub fn id(self) -> &'static str {
+        match self {
+            TuningRule::ZieglerNichols => "ziegler_nichols",
+            TuningRule::SomeOvershoot => "some_overshoot",
+            TuningRule::NoOvershoot => "no_overshoot",
+            TuningRule::TyreusLuyben => "tyreus_luyben",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.id() == id)
+    }
+
+    /// (Kp, Ki, Kd) from the ultimate gain and period, within the controller's limits.
+    pub fn gains(self, ku: f64, tu: f64) -> (f64, f64, f64) {
+        let (kp, ti, td) = match self {
+            TuningRule::ZieglerNichols => (0.6 * ku, tu / 2.0, tu / 8.0),
+            TuningRule::SomeOvershoot => (ku / 3.0, tu / 2.0, tu / 3.0),
+            TuningRule::NoOvershoot => (0.2 * ku, tu / 2.0, tu / 3.0),
+            TuningRule::TyreusLuyben => (ku / 2.2, 2.2 * tu, tu / 6.3),
+        };
+        let kp = kp.clamp(0.0, 1000.0);
+        (
+            kp,
+            (kp / ti.max(1e-6)).clamp(0.0, 1000.0),
+            (kp * td).clamp(0.0, 100.0),
+        )
+    }
+}
+
+/// A controller's autotune: running, or how it ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Autotune {
+    /// The relay test is on: full oscillation cycles seen so far.
+    Running { cycles: usize },
+    /// Tuned: the gains are in use; `ku` and `tu` (s) are what the test measured.
+    Done {
+        kp: f64,
+        ki: f64,
+        kd: f64,
+        ku: f64,
+        tu: f64,
+    },
+    /// No usable oscillation; the controller kept its gains.
+    Failed(String),
+}
+
+/// Cycles that settle the oscillation before measuring, then cycles measured.
+const TUNE_SKIP: usize = 2;
+const TUNE_MEASURE: usize = 3;
+/// Give up after this many cycles without a steady oscillation, or this much time.
+const TUNE_MAX_CYCLES: usize = 14;
+const TUNE_TIMEOUT_S: f64 = 120.0;
+/// Relay hysteresis on the error, V: keeps the relay from chattering.
+const TUNE_HYSTERESIS_V: f64 = 0.02;
+/// The relay is stuck when it has not switched for this long (or three times its longest
+/// half cycle so far): its levels do not straddle the output that holds the loop.
+const TUNE_STALL_S: f64 = 2.0;
+
+/// The relay test (Astrom and Hagglund): the output switches between `bias + d` and
+/// `bias - d` with the sign of the error, the loop settles into a limit cycle of amplitude
+/// `a` and period Tu, and Ku = 4 d / (pi a). A relay that gets stuck on one side moves its
+/// bias toward the error and starts measuring again.
+struct Relay {
+    rule: TuningRule,
+    bias: f64,
+    d: f64,
+    min: f64,
+    max: f64,
+    high: bool,
+    t: f64,
+    /// When the relay last switched, and its longest half cycle so far.
+    last_switch: f64,
+    longest_half: f64,
+    /// Times the relay switched high.
+    rises: Vec<f64>,
+    /// X's peak-to-peak swing in each complete cycle.
+    swings: Vec<f64>,
+    x_max: f64,
+    x_min: f64,
+}
+
+impl Relay {
+    fn new(rule: TuningRule, out: f64, min: f64, max: f64, e: f64, x: f64) -> Self {
+        let span = (max - min).max(0.0);
+        let mid = (min + max) / 2.0;
+        let mut bias = out.clamp(min, max);
+        let mut d = (0.2 * span).min(bias - min).min(max - bias);
+        if d < 0.05 * span {
+            bias = mid;
+            d = 0.2 * span;
+        }
+        Relay {
+            rule,
+            bias,
+            d,
+            min,
+            max,
+            high: e > 0.0,
+            t: 0.0,
+            last_switch: 0.0,
+            longest_half: 0.0,
+            rises: Vec::new(),
+            swings: Vec::new(),
+            x_max: x,
+            x_min: x,
+        }
+    }
+
+    fn output(&self) -> f64 {
+        if self.high {
+            self.bias + self.d
+        } else {
+            self.bias - self.d
+        }
+    }
+
+    fn cycles(&self) -> usize {
+        self.rises.len().saturating_sub(1)
+    }
+
+    /// One step: switch on the error, track X; Some when the test has ended.
+    fn step(&mut self, dt: f64, e: f64, x: f64) -> Option<Autotune> {
+        self.t += dt;
+        self.x_max = self.x_max.max(x);
+        self.x_min = self.x_min.min(x);
+        let switch_low = self.high && e < -TUNE_HYSTERESIS_V;
+        let switch_high = !self.high && e > TUNE_HYSTERESIS_V;
+        if switch_low || switch_high {
+            self.longest_half = self.longest_half.max(self.t - self.last_switch);
+            self.last_switch = self.t;
+        } else if self.t - self.last_switch > TUNE_STALL_S.max(3.0 * self.longest_half) {
+            // Stuck: move the bias half a step toward the error and measure afresh.
+            let step = if e > 0.0 { self.d / 2.0 } else { -self.d / 2.0 };
+            self.bias = (self.bias + step).clamp(self.min + self.d, self.max - self.d);
+            self.last_switch = self.t;
+            self.longest_half = 0.0;
+            self.rises.clear();
+            self.swings.clear();
+            self.x_max = x;
+            self.x_min = x;
+        }
+        if switch_low {
+            self.high = false;
+        } else if switch_high {
+            self.high = true;
+            if !self.rises.is_empty() && self.swings.len() < TUNE_MAX_CYCLES {
+                self.swings.push(self.x_max - self.x_min);
+            }
+            if self.rises.len() <= TUNE_MAX_CYCLES {
+                self.rises.push(self.t);
+            }
+            self.x_max = x;
+            self.x_min = x;
+            if let Some(end) = self.measure() {
+                return Some(end);
+            }
+        }
+        if self.t > TUNE_TIMEOUT_S {
+            return Some(Autotune::Failed(format!(
+                "no steady oscillation within {TUNE_TIMEOUT_S:.0} s: check that Y drives the \
+                 loop and X measures it"
+            )));
+        }
+        None
+    }
+
+    /// After a new cycle: the result once the last cycles agree.
+    fn measure(&self) -> Option<Autotune> {
+        let cycles = self.cycles();
+        if cycles < TUNE_SKIP + TUNE_MEASURE {
+            return None;
+        }
+        let periods: Vec<f64> = self
+            .rises
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .skip(cycles - TUNE_MEASURE)
+            .collect();
+        let swings: Vec<f64> = self
+            .swings
+            .iter()
+            .skip(cycles - TUNE_MEASURE)
+            .copied()
+            .collect();
+        let spread = |v: &[f64]| {
+            let hi = v.iter().copied().fold(f64::MIN, f64::max);
+            let lo = v.iter().copied().fold(f64::MAX, f64::min);
+            if lo > 0.0 { hi / lo } else { f64::INFINITY }
+        };
+        let steady = spread(&periods) < 1.2 && spread(&swings) < 1.2;
+        if !steady {
+            return (cycles >= TUNE_MAX_CYCLES).then(|| {
+                Autotune::Failed(
+                    "the oscillation did not settle: the loop may be nonlinear or noisy here"
+                        .into(),
+                )
+            });
+        }
+        let tu = periods.iter().sum::<f64>() / periods.len() as f64;
+        let a = swings.iter().sum::<f64>() / swings.len() as f64 / 2.0;
+        let a_eff = (a * a - TUNE_HYSTERESIS_V * TUNE_HYSTERESIS_V)
+            .max(0.0)
+            .sqrt();
+        if a_eff < 1e-4 || tu <= 0.0 {
+            return Some(Autotune::Failed("X hardly moved during the test".into()));
+        }
+        let ku = 4.0 * self.d / (std::f64::consts::PI * a_eff);
+        let (kp, ki, kd) = self.rule.gains(ku, tu);
+        Some(Autotune::Done { kp, ki, kd, ku, tu })
+    }
+}
+
 struct Controller {
     id: ComponentId,
     w: Option<usize>,
@@ -54,6 +301,13 @@ struct Controller {
     integral: f64,
     last_error: Option<f64>,
     out: f64,
+    /// X and Y reach another terminal (autotune needs a loop to test).
+    wired: bool,
+    /// The relay test, while autotuning.
+    relay: Option<Relay>,
+    /// How the last autotune ended, and whether the caller has taken it.
+    outcome: Option<Autotune>,
+    taken: bool,
 }
 
 /// What a consumer does with its input voltage.
@@ -165,6 +419,14 @@ impl Analog {
                 _ => {}
             }
         }
+        // Terminals per net: a net with one terminal is an unwired port.
+        let mut terminals = vec![0usize; nets];
+        for n in net_of.values() {
+            if let Some(count) = terminals.get_mut(*n) {
+                *count += 1;
+            }
+        }
+        let wired = |n: Option<usize>| n.and_then(|n| terminals.get(n)).is_some_and(|c| *c > 1);
         for c in components {
             if let ComponentKind::Controller {
                 kp,
@@ -187,6 +449,10 @@ impl Analog {
                     integral: 0.0,
                     last_error: None,
                     out: 0.0,
+                    wired: wired(term(c.id, 1)) && wired(term(c.id, 2)),
+                    relay: None,
+                    outcome: None,
+                    taken: true,
                 });
             }
         }
@@ -252,6 +518,32 @@ impl Analog {
         for c in &mut self.controllers {
             let at = |n: Option<usize>| n.and_then(|n| self.values.get(n)).copied().unwrap_or(0.0);
             let e = at(c.w) - at(c.x);
+            if let Some(relay) = &mut c.relay {
+                let ended = relay.step(dt, e, at(c.x));
+                c.out = clamp_volts(relay.output().clamp(c.min, c.max));
+                if let Some(end) = ended {
+                    let bias = relay.bias;
+                    if let Autotune::Done { kp, ki, kd, .. } = end {
+                        c.kp = kp;
+                        c.ki = ki;
+                        c.kd = kd;
+                    }
+                    // Bumpless back to PID: the integral starts where the relay's mean was.
+                    c.integral = if c.ki > 0.0 {
+                        ((bias - c.kp * e) / c.ki).clamp(-1.0e4, 1.0e4)
+                    } else {
+                        0.0
+                    };
+                    c.last_error = Some(e);
+                    c.relay = None;
+                    c.outcome = Some(end);
+                    c.taken = false;
+                }
+                if let Some(slot) = c.y.and_then(|n| self.values.get_mut(n)) {
+                    *slot = c.out;
+                }
+                continue;
+            }
             let derivative = c.last_error.map_or(0.0, |last| (e - last) / dt.max(1e-9));
             c.last_error = Some(e);
             let unclamped = c.kp * e + c.ki * c.integral + c.kd * derivative;
@@ -267,6 +559,62 @@ impl Analog {
                 *slot = c.out;
             }
         }
+    }
+
+    /// Start a relay autotune of a controller whose X and Y are wired. False if `id` is
+    /// not such a controller.
+    pub fn start_autotune(&mut self, id: ComponentId, rule: TuningRule) -> bool {
+        let values = &self.values;
+        let at = |n: Option<usize>| n.and_then(|n| values.get(n)).copied().unwrap_or(0.0);
+        let Some(c) = self.controllers.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        if !c.wired || c.max <= c.min {
+            return false;
+        }
+        let e = at(c.w) - at(c.x);
+        c.relay = Some(Relay::new(rule, c.out, c.min, c.max, e, at(c.x)));
+        c.outcome = None;
+        c.taken = true;
+        true
+    }
+
+    /// Stop an autotune; the controller keeps its gains.
+    pub fn cancel_autotune(&mut self, id: ComponentId) {
+        if let Some(c) = self.controllers.iter_mut().find(|c| c.id == id)
+            && let Some(relay) = c.relay.take()
+        {
+            c.integral = if c.ki > 0.0 {
+                (relay.bias / c.ki).clamp(-1.0e4, 1.0e4)
+            } else {
+                0.0
+            };
+            c.last_error = None;
+        }
+    }
+
+    /// A controller's autotune: running, or how the last one ended.
+    pub fn autotune(&self, id: ComponentId) -> Option<Autotune> {
+        let c = self.controllers.iter().find(|c| c.id == id)?;
+        match &c.relay {
+            Some(r) => Some(Autotune::Running { cycles: r.cycles() }),
+            None => c.outcome.clone(),
+        }
+    }
+
+    /// Autotunes that ended since the last call, once each: the caller writes tuned
+    /// gains back to the circuit.
+    pub fn take_autotunes(&mut self) -> Vec<(ComponentId, Autotune)> {
+        let mut out = Vec::new();
+        for c in &mut self.controllers {
+            if !c.taken
+                && let Some(o) = &c.outcome
+            {
+                out.push((c.id, o.clone()));
+                c.taken = true;
+            }
+        }
+        out
     }
 
     /// Hand the commands to the proportional valves and regulators.

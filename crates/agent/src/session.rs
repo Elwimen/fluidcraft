@@ -7,7 +7,7 @@ use fluidcraft_model::{
     Command, ComponentId, ComponentKind, Document, Editor, Medium, Point, PortRef, PortRole,
     command::Outcome, examples,
 };
-use fluidcraft_sim::{MAX_ADVANCE, PartView, Simulation};
+use fluidcraft_sim::{Autotune, MAX_ADVANCE, PartView, Simulation, TuningRule};
 use serde_json::{Value, json};
 
 /// Most simulated time one `simulate_run` call may advance, s.
@@ -456,7 +456,73 @@ impl Session {
             sim.advance(step);
             left -= step;
         }
-        self.read(None)
+        let tuned = self.apply_autotunes();
+        let mut out = self.read(None)?;
+        if !tuned.is_empty()
+            && let Some(map) = out.as_object_mut()
+        {
+            map.insert("autotune".into(), Value::Array(tuned));
+        }
+        Ok(out)
+    }
+
+    /// Start a relay autotune of a PID controller (see the `autotune` tool).
+    pub fn autotune(&mut self, component: &Value, rule: Option<&str>) -> Result<Value, String> {
+        let id = self.component(component)?;
+        let rule = match rule {
+            None => TuningRule::default(),
+            Some(r) => TuningRule::from_id(r).ok_or_else(|| {
+                let ids: Vec<&str> = TuningRule::ALL.iter().map(|r| r.id()).collect();
+                format!("unknown rule {r:?}: one of {ids:?}")
+            })?,
+        };
+        let sim = self.sim_mut()?;
+        if !sim.start_autotune(id, rule) {
+            return Err(
+                "autotune needs a PID controller whose X and Y are wired into a loop".into(),
+            );
+        }
+        Ok(json!({"component": id.0, "rule": rule.id(),
+            "note": "relay test running: call simulate_run until its result shows under \"autotune\""}))
+    }
+
+    /// Write the gains of finished autotunes into the circuit; what ended, for the caller.
+    fn apply_autotunes(&mut self) -> Vec<Value> {
+        let Some(sim) = &mut self.sim else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (id, outcome) in sim.take_autotunes() {
+            match outcome {
+                Autotune::Done {
+                    kp: new_kp,
+                    ki: new_ki,
+                    kd: new_kd,
+                    ku,
+                    tu,
+                } => {
+                    let mut kind = match self.editor.doc.component(id) {
+                        Some(c) => c.kind.clone(),
+                        None => continue,
+                    };
+                    if let ComponentKind::Controller { kp, ki, kd, .. } = &mut kind {
+                        *kp = new_kp;
+                        *ki = new_ki;
+                        *kd = new_kd;
+                    }
+                    let saved = self.editor.execute(Command::SetKind { id, kind }).is_ok();
+                    out.push(
+                        json!({"component": id.0, "tuned": true, "kp": new_kp, "ki": new_ki,
+                        "kd": new_kd, "ku": ku, "tu_s": tu, "saved": saved}),
+                    );
+                }
+                Autotune::Failed(why) => {
+                    out.push(json!({"component": id.0, "tuned": false, "reason": why}));
+                }
+                Autotune::Running { .. } => {}
+            }
+        }
+        out
     }
 
     /// Press or release a manual actuator (pushbutton, lever, electrical button).

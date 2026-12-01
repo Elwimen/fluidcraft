@@ -2179,3 +2179,113 @@ fn the_closed_loop_example_settles_at_half_stroke() {
     let at = position(&sim, cyl);
     assert!((at - 0.5).abs() < 0.05, "{at:.3}");
 }
+
+#[test]
+fn relay_autotune_tunes_the_closed_loop_and_it_holds_a_new_setpoint() {
+    use crate::{Autotune, TuningRule};
+    let (_, doc) = fluidcraft_model::examples::all()
+        .into_iter()
+        .find(|(name, _)| name.starts_with("Closed-loop"))
+        .expect("the example");
+    let find = |label: &str, kind: fn(&ComponentKind) -> bool| {
+        doc.components
+            .iter()
+            .find(|c| (label.is_empty() || c.label == label) && kind(&c.kind))
+            .map(|c| c.id)
+            .expect("component")
+    };
+    let cyl = find("A1", |_| true);
+    let pid = find("", |k| matches!(k, ComponentKind::Controller { .. }));
+    let w = find("", |k| matches!(k, ComponentKind::AnalogSetpoint { .. }));
+    let mut sim = Simulation::new(&doc);
+    run(&mut sim, 3.0);
+    assert!(sim.start_autotune(pid, TuningRule::SomeOvershoot));
+    assert!(matches!(
+        sim.autotune(pid),
+        Some(Autotune::Running { cycles: 0 })
+    ));
+    let mut ended = Vec::new();
+    for _ in 0..600 {
+        run(&mut sim, 0.1);
+        ended = sim.take_autotunes();
+        if !ended.is_empty() {
+            break;
+        }
+    }
+    let [(id, Autotune::Done { kp, ki, kd, ku, tu })] = ended.as_slice() else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(*id, pid);
+    assert!(*ku > 0.0 && *tu > 0.01 && *tu < 10.0, "Ku {ku}, Tu {tu}");
+    assert!(*kp > 0.0 && *ki > 0.0 && *kd > 0.0, "{kp} {ki} {kd}");
+    assert!(
+        sim.take_autotunes().is_empty(),
+        "each outcome is handed out once"
+    );
+    assert!(matches!(sim.autotune(pid), Some(Autotune::Done { .. })));
+    // With the tuned gains the loop follows a new setpoint.
+    assert!(sim.retune(w, &ComponentKind::AnalogSetpoint { volts: 3.0 }));
+    run(&mut sim, 5.0);
+    let at = position(&sim, cyl);
+    assert!((at - 0.3).abs() < 0.05, "{at:.3}");
+}
+
+#[test]
+fn relay_autotune_reports_a_loop_that_does_not_respond() {
+    use crate::{Autotune, TuningRule};
+    // X is a fixed voltage: the relay switches once and nothing ever answers.
+    let mut b = Bench::new();
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 5.0 });
+    let x = b.add(ComponentKind::AnalogSetpoint { volts: 3.0 });
+    let pid = b.add(ComponentKind::Controller {
+        kp: 1.0,
+        ki: 0.0,
+        kd: 0.0,
+        out_min_v: 0.0,
+        out_max_v: 10.0,
+    });
+    let cmp = b.add(ComponentKind::AnalogComparator {
+        normally_closed: false,
+        threshold_v: 5.0,
+    });
+    b.connect(w, 0, pid, 0);
+    b.connect(x, 0, pid, 1);
+    b.connect(pid, 2, cmp, 2);
+    let lone = b.add(ComponentKind::Controller {
+        kp: 1.0,
+        ki: 0.0,
+        kd: 0.0,
+        out_min_v: 0.0,
+        out_max_v: 10.0,
+    });
+    let mut sim = b.sim();
+    assert!(
+        !sim.start_autotune(lone, TuningRule::default()),
+        "X and Y unwired"
+    );
+    assert!(sim.start_autotune(pid, TuningRule::default()));
+    run(&mut sim, 125.0);
+    let ended = sim.take_autotunes();
+    assert!(
+        matches!(ended.as_slice(), [(id, Autotune::Failed(_))] if *id == pid),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn tuning_rules_follow_their_tables() {
+    use crate::TuningRule;
+    let (kp, ki, kd) = TuningRule::ZieglerNichols.gains(10.0, 2.0);
+    assert!((kp - 6.0).abs() < 1e-9 && (ki - 6.0).abs() < 1e-9 && (kd - 1.5).abs() < 1e-9);
+    let (kp, ki, kd) = TuningRule::TyreusLuyben.gains(2.2, 1.0);
+    assert!((kp - 1.0).abs() < 1e-9 && (ki - 1.0 / 2.2).abs() < 1e-9);
+    assert!((kd - 1.0 / 6.3).abs() < 1e-9);
+    for r in TuningRule::ALL {
+        assert_eq!(TuningRule::from_id(r.id()), Some(r));
+        let (kp, ki, kd) = r.gains(1e9, 1e-9);
+        assert!(
+            kp <= 1000.0 && ki <= 1000.0 && kd <= 100.0,
+            "clamped to valid gains"
+        );
+    }
+}

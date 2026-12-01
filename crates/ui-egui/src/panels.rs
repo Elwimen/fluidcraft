@@ -504,6 +504,9 @@ impl FluidApp {
         if ui.input(|i| i.pointer.any_released()) {
             self.editor.end_merge();
         }
+        if matches!(c.kind, ComponentKind::Controller { .. }) {
+            self.autotune_controls(ui, id);
+        }
         if self.sim.as_ref().is_some_and(|s| s.paused) && matches!(c.kind, ComponentKind::Valve(_))
         {
             ui.label(

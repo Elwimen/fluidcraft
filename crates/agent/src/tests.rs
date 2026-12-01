@@ -360,3 +360,63 @@ fn parameters_change_while_editing_and_live_settings_while_simulating() {
         "the live change stays in the circuit"
     );
 }
+
+#[test]
+fn an_agent_autotunes_a_pid_controller() {
+    use fluidcraft_model::ComponentKind;
+    let mut s = Session::new();
+    call(
+        &mut s,
+        "load_example",
+        json!({"name": "Closed-loop position control"}),
+    );
+    let pid = s
+        .editor
+        .doc
+        .components
+        .iter()
+        .find(|c| matches!(c.kind, ComponentKind::Controller { .. }))
+        .map(|c| c.id.0)
+        .expect("controller");
+    let gains = |s: &Session| {
+        s.editor.doc.components.iter().find_map(|c| match c.kind {
+            ComponentKind::Controller { kp, ki, kd, .. } if c.id.0 == pid => Some((kp, ki, kd)),
+            _ => None,
+        })
+    };
+    let before = gains(&s);
+    assert!(
+        tools::call(&mut s, "autotune", &json!({"component": pid})).is_err(),
+        "needs a simulation"
+    );
+    call(&mut s, "simulate_start", json!({}));
+    call(&mut s, "simulate_run", json!({"seconds": 2.0}));
+    assert!(
+        tools::call(
+            &mut s,
+            "autotune",
+            &json!({"component": pid, "rule": "fastest"})
+        )
+        .is_err()
+    );
+    let started = call(
+        &mut s,
+        "autotune",
+        json!({"component": pid, "rule": "tyreus_luyben"}),
+    );
+    assert_eq!(started["rule"], "tyreus_luyben");
+    let mut result = Value::Null;
+    for _ in 0..30 {
+        let out = call(&mut s, "simulate_run", json!({"seconds": 2.0}));
+        if let Some(t) = out.get("autotune") {
+            result = t.clone();
+            break;
+        }
+    }
+    assert_eq!(result[0]["tuned"], true, "{result}");
+    assert_eq!(result[0]["saved"], true, "{result}");
+    assert_ne!(gains(&s), before);
+    call(&mut s, "simulate_stop", json!({}));
+    call(&mut s, "undo", json!({}));
+    assert_eq!(gains(&s), before, "undo restores the old gains");
+}

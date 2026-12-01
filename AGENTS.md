@@ -66,7 +66,7 @@ symbol artwork, text or library data. Note in the commit when a fact came from t
 | Valves, cylinders, logic, reservoir, tube | `crates/sim/src/parts.rs` |
 | 24 V control circuit | `crates/model/src/electric.rs`, `crates/sim/src/electric.rs` |
 | Configurable valve | `crates/model/src/valve.rs` |
-| Analog signals (setpoints, sensors, PID) | `crates/sim/src/analog.rs` |
+| Analog signals (setpoints, sensors, PID, relay autotune) | `crates/sim/src/analog.rs`, `crates/ui-egui/src/autotune.rs` |
 | Current paths, contact tables | `crates/model/src/electric.rs` (`CurrentPaths`) |
 | Symbols | `crates/ui-egui/src/symbols.rs` |
 | Sheet interaction | `crates/ui-egui/src/canvas.rs` |

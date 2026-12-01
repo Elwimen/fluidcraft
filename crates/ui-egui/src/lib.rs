@@ -13,6 +13,7 @@
 
 mod agent;
 mod assistant;
+mod autotune;
 mod canvas;
 mod chrome;
 mod diagram;
@@ -156,6 +157,8 @@ pub struct FluidApp {
     /// The library shows its third tab: the 24 V and analog parts, shared by both media
     /// (their fluid-reading defaults follow `library_medium`).
     pub(crate) library_electrical: bool,
+    /// The tuning rule the next PID autotune uses.
+    pub(crate) autotune_rule: fluidcraft_sim::TuningRule,
     /// The ribbon tab shown.
     pub(crate) ribbon_tab: chrome::Tab,
     /// The bar or ribbon menu that is open.
@@ -250,6 +253,7 @@ impl FluidApp {
             pointer_sheet: None,
             library_medium: fluidcraft_model::Medium::Pneumatic,
             library_electrical: false,
+            autotune_rule: fluidcraft_sim::TuningRule::default(),
             ribbon_tab: chrome::Tab::Circuit,
             open_menu: None,
             dark: false,
@@ -642,6 +646,7 @@ impl FluidApp {
             }
             ctx.request_repaint();
         }
+        self.apply_autotunes();
         action
     }
 

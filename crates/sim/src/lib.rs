@@ -31,6 +31,7 @@ use std::collections::HashMap;
 
 use fluidcraft_model::{ComponentId, Document, Domain, PortRef};
 
+pub use analog::{Autotune, TuningRule};
 use electric::Electric;
 pub use electric::ElectricView;
 pub use flow::mass_flow;
@@ -630,6 +631,30 @@ impl Simulation {
             Some((_, part)) => part.retune(kind, &mut self.nodes, &mut self.edges),
             None => false,
         }
+    }
+
+    /// Start a relay autotune of a PID controller (its X and Y wired). The controller
+    /// switches its output around its present value until the loop oscillates steadily,
+    /// then takes the gains `rule` gives and goes back to PID. False if `id` is not such a
+    /// controller.
+    pub fn start_autotune(&mut self, id: ComponentId, rule: TuningRule) -> bool {
+        self.analog.start_autotune(id, rule)
+    }
+
+    /// Stop a running autotune; the controller keeps its gains.
+    pub fn cancel_autotune(&mut self, id: ComponentId) {
+        self.analog.cancel_autotune(id);
+    }
+
+    /// A controller's autotune: running, or how the last one ended.
+    pub fn autotune(&self, id: ComponentId) -> Option<Autotune> {
+        self.analog.autotune(id)
+    }
+
+    /// Autotunes that ended since the last call, once each, so the caller can write the
+    /// tuned gains back to the circuit.
+    pub fn take_autotunes(&mut self) -> Vec<(ComponentId, Autotune)> {
+        self.analog.take_autotunes()
     }
 
     /// Put a valve straight into a position (1 = box a, 0 = rest or centre, -1 = box b of a

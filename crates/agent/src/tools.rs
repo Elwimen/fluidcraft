@@ -154,6 +154,15 @@ pub fn definitions() -> Vec<Value> {
             ),
         ),
         tool(
+            "autotune",
+            "While simulating: tune a PID controller with a relay test. Its output switches around its present value until the loop oscillates steadily; the gains then follow from the oscillation by `rule` (default some_overshoot). Keep calling simulate_run (a few seconds at a time); when the test ends its result appears under \"autotune\" and tuned gains are written to the circuit (undo restores the old ones).",
+            obj(
+                json!({"component": component_ref(),
+                "rule": {"type": "string", "enum": ["ziegler_nichols", "some_overshoot", "no_overshoot", "tyreus_luyben"]}}),
+                &["component"],
+            ),
+        ),
+        tool(
             "simulate_stop",
             "Stop the simulation and return to editing.",
             none,
@@ -207,6 +216,7 @@ pub fn call(session: &mut Session, name: &str, args: &Value) -> Result<Value, St
         "redo" => session.redo(),
         "simulate_start" => session.simulate_start(),
         "simulate_run" => session.simulate_run(number(args, "seconds")?),
+        "autotune" => session.autotune(need(args, "component")?, s(args, "rule")),
         "operate" => session.operate(
             need(args, "component")?,
             s(args, "side").unwrap_or("left"),
