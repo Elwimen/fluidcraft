@@ -91,6 +91,8 @@ pub fn install(ctx: &egui::Context, dark: bool) {
     solidcraft_ui_text::install(&LOCALES);
     icons::install();
     crate::glyphs::install();
+    // Tool windows get the release the OS keeps after a move or resize (tool_window.rs).
+    ctx.add_plugin(crate::tool_window::ReleaseAfterOsGrab);
     ctx.set_fonts(fonts());
     ctx.global_style_mut(|style| {
         if let Some(heading) = style.text_styles.get_mut(&egui::TextStyle::Heading) {
