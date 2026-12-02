@@ -44,6 +44,7 @@ const MASTERS: &[(&str, &str, &str)] = &[
     master!("plus", "M32 14L32 50M14 32L50 32"),
     master!("chevron", "M20 26L32 38L44 26"),
     master!("chevron_right", "M26 20L38 32L26 44"),
+    master!("chevron_left", "M38 20L26 32L38 44"),
     master!("zoom", "M28 12A16 16 0 1 0 28.01 12M40 40L52 52"),
     master!("copy", "M22 22L50 22L50 52L22 52ZM14 42L14 12L42 12"),
     master!(
@@ -157,6 +158,12 @@ const MASTERS: &[(&str, &str, &str)] = &[
         "M8 12L56 12L56 52L8 52ZM18 22L38 22L38 44L18 44Z"
     ),
     master!("dock_top", "M8 12L56 12L56 52L8 52ZM8 24L56 24"),
+    master!("dock_bottom", "M8 12L56 12L56 52L8 52ZM8 40L56 40"),
+    // A window of its own: a second window stepping out of the first.
+    master!(
+        "dock_window",
+        "M6 22L38 22L38 54L6 54ZM24 22L24 10L58 10L58 42L38 42M24 16L58 16"
+    ),
     // A speech bubble: the Assistant.
     master!(
         "assistant",
@@ -183,12 +190,25 @@ pub const DATA: IconData = IconData {
     accents: &[],
     accent_variants: &[],
     masters: MASTERS,
-    aliases: &[],
+    // Names the UI kit asks for itself: the app bar's report button draws "bug_report".
+    aliases: &[("bug_report", "bug", "")],
     icon_accents: &[],
     danger_accent: "",
 };
 
 pub static SET: IconSet = IconSet::new(DATA);
+
+/// FluidCraft has artwork for `name` (a master, or an alias of one): anything else draws the
+/// kit's placeholder.
+#[cfg(test)]
+pub fn has(name: &str) -> bool {
+    let target = DATA
+        .aliases
+        .iter()
+        .find(|(alias, _, _)| *alias == name)
+        .map_or(name, |(_, master, _)| *master);
+    MASTERS.iter().any(|(id, _, _)| *id == target)
+}
 
 /// Make FluidCraft's icons the kit's set, once per process.
 pub fn install() {
@@ -209,5 +229,13 @@ mod tests {
         let n = ids.len();
         ids.dedup();
         assert_eq!(ids.len(), n, "duplicate icon ids");
+    }
+
+    #[test]
+    fn the_icons_the_kit_draws_by_name_resolve() {
+        // The report-a-bug button (app bar) and the rotate buttons (properties).
+        for name in ["bug_report", "rotate", "help", "settings", "assistant"] {
+            assert!(has(name), "{name} has no master");
+        }
     }
 }

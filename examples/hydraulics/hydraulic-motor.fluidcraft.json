@@ -1,0 +1,188 @@
+{
+  "format": 2,
+  "title": "Hydraulic motor with a pressure-compensated flow control",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "AirMotor",
+        "displacement_cm3": 8.0,
+        "load_nm": 5.0
+      },
+      "pos": {
+        "x": 330.0,
+        "y": 40.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "FlowControlValve",
+        "flow_l_min": 4.0,
+        "bypass": true
+      },
+      "pos": {
+        "x": 310.0,
+        "y": 130.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "Valve",
+        "ways": "W43",
+        "normally_open": false,
+        "centre": "Tandem",
+        "left": [
+          {
+            "type": "Lever"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "right": [
+          {
+            "type": "Lever"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 40.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 250.0
+      },
+      "rotation": 0,
+      "label": "V2"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "PowerUnit",
+        "flow_l_min": 10.0,
+        "max_bar": 80.0
+      },
+      "pos": {
+        "x": 310.0,
+        "y": 380.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "FlowMeter"
+      },
+      "pos": {
+        "x": 390.0,
+        "y": 150.0
+      },
+      "rotation": 0,
+      "label": "F1"
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "PressureGauge"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 300.0
+      },
+      "rotation": 0,
+      "label": "G1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 7,
+      "a": {
+        "component": 4,
+        "port": 0
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "a": {
+        "component": 3,
+        "port": 2
+      },
+      "b": {
+        "component": 4,
+        "port": 1
+      }
+    },
+    {
+      "id": 9,
+      "a": {
+        "component": 3,
+        "port": 3
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 1,
+        "port": 1
+      },
+      "b": {
+        "component": 5,
+        "port": 1
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 5,
+        "port": 0
+      },
+      "b": {
+        "component": 3,
+        "port": 1
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 4,
+        "port": 0
+      },
+      "b": {
+        "component": 6,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Hydraulic",
+  "next_id": 14
+}

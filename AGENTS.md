@@ -71,7 +71,7 @@ symbol artwork, text or library data. Note in the commit when a fact came from t
 | Symbols | `crates/ui-egui/src/symbols.rs` |
 | Sheet interaction | `crates/ui-egui/src/canvas.rs` |
 | Library and properties panels | `crates/ui-egui/src/panels.rs` |
-| Example circuits | `crates/model/src/examples.rs` |
+| Example circuits (files, compiled in) | `examples/{pneumatics,hydraulics,control}/`, listed in `crates/model/src/examples.rs` |
 | Agent tools, MCP server | `crates/agent/src/{tools,mcp,session}.rs` |
 | Command line | `apps/fluidcraft-cli/src/main.rs` |
 | Window chrome (UI kit), title bar, glyphs | `crates/ui-egui/src/{chrome,glyphs}.rs` |

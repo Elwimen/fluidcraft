@@ -275,6 +275,13 @@ pub fn bounds(kind: &ComponentKind) -> (Point, Point) {
         ComponentKind::AnalogFlowSensor { .. } => b(-12.0, -30.0, 20.0, 30.0),
         ComponentKind::Controller { .. } => b(-30.0, -18.0, 30.0, 18.0),
         ComponentKind::AnalogComparator { .. } => b(-40.0, -20.0, 8.0, 20.0),
+        // With the band caption to the right of the contacts.
+        ComponentKind::TwoPointController { .. } => b(-40.0, -20.0, 36.0, 20.0),
+        ComponentKind::ThreePointController { .. } => b(-40.0, -20.0, 56.0, 20.0),
+        ComponentKind::AnalogSum { .. } => b(-30.0, -16.0, 30.0, 16.0),
+        ComponentKind::AnalogScale { .. }
+        | ComponentKind::AnalogRateLimiter { .. }
+        | ComponentKind::AnalogLag { .. } => b(-30.0, -14.0, 30.0, 14.0),
         ComponentKind::LogicGroup { .. } => b(-50.0, -20.0, 50.0, 20.0),
         ComponentKind::StepSequencer { steps } => {
             let n = f32::from(fluidcraft_model::component::sequencer_steps(*steps));
@@ -825,6 +832,9 @@ fn draw_more(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool
 
 /// Hydraulic supply parts, logic blocks and proportional valves.
 fn draw_blocks(pen: &Pen, kind: &ComponentKind, view: PartView, open_ports: &[bool]) {
+    if draw_signal_blocks(pen, kind, view) {
+        return;
+    }
     match kind {
         ComponentKind::TwoHandBlock { .. } => {
             logic_box(pen, (-30.0, -12.0), (30.0, 12.0), "& t", active(view));
@@ -1274,6 +1284,178 @@ fn contact_closed(view: PartView, normally_closed: bool) -> bool {
     match view {
         PartView::Contact { closed } => closed,
         _ => normally_closed,
+    }
+}
+
+/// Two- and three-point controllers and the analog function blocks; false for other kinds.
+fn draw_signal_blocks(pen: &Pen, kind: &ComponentKind, view: PartView) -> bool {
+    match kind {
+        ComponentKind::TwoPointController { hysteresis_v } => {
+            contact(pen, false, contact_closed(view, false));
+            point_controller_box(pen);
+            pen.dashed((-4.0, 0.0), (-14.0, 0.0));
+            // Hysteresis loop: off along the bottom, on along the top.
+            pen.polyline(&[(-31.0, 6.0), (-22.0, 6.0), (-22.0, -6.0), (-17.0, -6.0)]);
+            pen.polyline(&[(-22.0, -6.0), (-26.0, -6.0), (-26.0, 6.0)]);
+            if pen.captions {
+                pen.text(
+                    (8.0, 0.0),
+                    &format!("±{:.2} V", hysteresis_v / 2.0),
+                    6.5,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::ThreePointController { deadband_v, .. } => {
+            let (raise, lower) = match view {
+                PartView::ThreePoint { raise, lower } => (raise, lower),
+                _ => (false, false),
+            };
+            contact(pen, false, raise);
+            contact(&pen.shifted((20.0, 0.0)), false, lower);
+            point_controller_box(pen);
+            pen.dashed((-14.0, 0.0), (16.0, 0.0));
+            // Three levels: raise, hold (the dead band), lower.
+            pen.polyline(&[
+                (-31.0, -6.0),
+                (-27.0, -6.0),
+                (-27.0, 0.0),
+                (-21.0, 0.0),
+                (-21.0, 6.0),
+                (-17.0, 6.0),
+            ]);
+            if pen.captions {
+                pen.text(
+                    (28.0, 0.0),
+                    &format!("±{deadband_v:.2} V"),
+                    6.5,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+                pen.text((6.0, -14.0), "+", 6.5, egui::Align2::LEFT_CENTER, pen.color);
+                pen.text(
+                    (26.0, -14.0),
+                    "\u{2212}",
+                    6.5,
+                    egui::Align2::LEFT_CENTER,
+                    pen.color,
+                );
+            }
+        }
+        ComponentKind::AnalogSum { gain_a, gain_b, .. } => {
+            pen.rect((-20.0, -14.0), (20.0, 14.0));
+            pen.text(
+                (0.0, 0.0),
+                "\u{03a3}",
+                11.0,
+                egui::Align2::CENTER_CENTER,
+                pen.color,
+            );
+            pen.line((-30.0, -10.0), (-20.0, -10.0));
+            pen.line((-30.0, 10.0), (-20.0, 10.0));
+            pen.line((20.0, 0.0), (30.0, 0.0));
+            let sign = |g: f64| if g < 0.0 { "\u{2212}" } else { "+" };
+            pen.text(
+                (-17.0, -10.0),
+                sign(*gain_a),
+                6.5,
+                egui::Align2::LEFT_CENTER,
+                pen.color,
+            );
+            pen.text(
+                (-17.0, 10.0),
+                sign(*gain_b),
+                6.5,
+                egui::Align2::LEFT_CENTER,
+                pen.color,
+            );
+            block_output(pen, view);
+        }
+        ComponentKind::AnalogScale { gain, .. } => {
+            signal_block_frame(pen);
+            // Gain through the middle, flat at the limits.
+            pen.polyline(&[(-14.0, 7.0), (-6.0, 7.0), (6.0, -7.0), (14.0, -7.0)]);
+            if pen.captions {
+                pen.text(
+                    (0.0, -14.0),
+                    &format!("K = {gain}"),
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+            block_output(pen, view);
+        }
+        ComponentKind::AnalogRateLimiter { rate_v_s } => {
+            signal_block_frame(pen);
+            // A step in (dashed) and the ramp that follows it.
+            pen.dashed((-8.0, 7.0), (-8.0, -7.0));
+            pen.polyline(&[(-14.0, 7.0), (-8.0, 7.0), (6.0, -7.0), (14.0, -7.0)]);
+            if pen.captions {
+                pen.text(
+                    (0.0, -14.0),
+                    &format!("{rate_v_s} V/s"),
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+            block_output(pen, view);
+        }
+        ComponentKind::AnalogLag { time_s } => {
+            signal_block_frame(pen);
+            // A first-order step response.
+            let curve: Vec<(f32, f32)> = (0..=8)
+                .map(|i| {
+                    let t = i as f32 / 8.0;
+                    (-10.0 + 24.0 * t, 7.0 - 14.0 * (1.0 - (-3.0 * t).exp()))
+                })
+                .collect();
+            pen.line((-14.0, 7.0), (-10.0, 7.0));
+            pen.polyline(&curve);
+            if pen.captions {
+                pen.text(
+                    (0.0, -14.0),
+                    &format!("T = {time_s} s"),
+                    6.5,
+                    egui::Align2::CENTER_BOTTOM,
+                    pen.color,
+                );
+            }
+            block_output(pen, view);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The box of a two- or three-point controller, with its W and X inputs.
+fn point_controller_box(pen: &Pen) {
+    pen.rect((-34.0, -10.0), (-14.0, 10.0));
+    pen.line((-40.0, -10.0), (-34.0, -10.0));
+    pen.line((-40.0, 10.0), (-34.0, 10.0));
+}
+
+/// The box of a one-input function block, with its U input and Y output.
+fn signal_block_frame(pen: &Pen) {
+    pen.rect((-20.0, -12.0), (20.0, 12.0));
+    pen.line((-30.0, 0.0), (-20.0, 0.0));
+    pen.line((20.0, 0.0), (30.0, 0.0));
+}
+
+/// A block's output voltage next to Y while simulating.
+fn block_output(pen: &Pen, view: PartView) {
+    if pen.captions
+        && let PartView::Signal { volts } = view
+    {
+        pen.text(
+            (22.0, -3.0),
+            &format!("{volts:+.2} V"),
+            6.5,
+            egui::Align2::LEFT_BOTTOM,
+            pen.color,
+        );
     }
 }
 

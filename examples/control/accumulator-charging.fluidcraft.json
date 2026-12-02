@@ -1,0 +1,301 @@
+{
+  "format": 2,
+  "title": "Accumulator charging with a two-point controller",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "PowerUnit",
+        "flow_l_min": 10.0,
+        "max_bar": 90.0
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 420.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W22",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Solenoid",
+            "label": "Y1"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 40.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 560.0,
+        "y": 300.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "CheckValve",
+        "crack_bar": 0.1
+      },
+      "pos": {
+        "x": 410.0,
+        "y": 280.0
+      },
+      "rotation": 0,
+      "label": "V2"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "Accumulator",
+        "volume_l": 0.7,
+        "precharge_bar": 20.0
+      },
+      "pos": {
+        "x": 410.0,
+        "y": 130.0
+      },
+      "rotation": 0,
+      "label": "Z1"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "Throttle",
+        "opening_pct": 4.0
+      },
+      "pos": {
+        "x": 280.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "V3"
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "AnalogPressureSensor",
+        "range_bar": 100.0
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 90.0
+      },
+      "rotation": 0,
+      "label": "B1"
+    },
+    {
+      "id": 14,
+      "kind": {
+        "type": "AnalogSetpoint",
+        "volts": 5.0
+      },
+      "pos": {
+        "x": 60.0,
+        "y": 230.0
+      },
+      "rotation": 0,
+      "label": "W1"
+    },
+    {
+      "id": 15,
+      "kind": {
+        "type": "TwoPointController",
+        "hysteresis_v": 2.0
+      },
+      "pos": {
+        "x": 160.0,
+        "y": 160.0
+      },
+      "rotation": 0,
+      "label": "N1"
+    },
+    {
+      "id": 16,
+      "kind": {
+        "type": "ElectricSupply"
+      },
+      "pos": {
+        "x": 160.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 17,
+      "kind": {
+        "type": "SolenoidCoil"
+      },
+      "pos": {
+        "x": 160.0,
+        "y": 250.0
+      },
+      "rotation": 0,
+      "label": "Y1"
+    },
+    {
+      "id": 18,
+      "kind": {
+        "type": "ElectricGround"
+      },
+      "pos": {
+        "x": 160.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": ""
+    }
+  ],
+  "lines": [
+    {
+      "id": 7,
+      "a": {
+        "component": 1,
+        "port": 0
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "a": {
+        "component": 1,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 5,
+        "port": 1
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 5,
+        "port": 0
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 19,
+      "a": {
+        "component": 6,
+        "port": 1
+      },
+      "b": {
+        "component": 15,
+        "port": 2
+      }
+    },
+    {
+      "id": 20,
+      "a": {
+        "component": 14,
+        "port": 0
+      },
+      "b": {
+        "component": 15,
+        "port": 3
+      }
+    },
+    {
+      "id": 21,
+      "a": {
+        "component": 16,
+        "port": 0
+      },
+      "b": {
+        "component": 15,
+        "port": 0
+      }
+    },
+    {
+      "id": 22,
+      "a": {
+        "component": 15,
+        "port": 1
+      },
+      "b": {
+        "component": 17,
+        "port": 0
+      }
+    },
+    {
+      "id": 23,
+      "a": {
+        "component": 17,
+        "port": 1
+      },
+      "b": {
+        "component": 18,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Hydraulic",
+  "next_id": 24
+}

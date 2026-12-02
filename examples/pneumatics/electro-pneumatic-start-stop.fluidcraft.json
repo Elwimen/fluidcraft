@@ -1,0 +1,384 @@
+{
+  "format": 2,
+  "title": "Electro-pneumatic start / stop with a self-holding relay",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "RelayCoil",
+        "on_delay_s": 0.0,
+        "off_delay_s": 0.0
+      },
+      "pos": {
+        "x": 60.0,
+        "y": 260.0
+      },
+      "rotation": 0,
+      "label": "K1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "SolenoidCoil"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 260.0
+      },
+      "rotation": 0,
+      "label": "Y1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "ElectricSupply"
+      },
+      "pos": {
+        "x": 60.0,
+        "y": 40.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "ElectricSupply"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 40.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "ElectricGround"
+      },
+      "pos": {
+        "x": 60.0,
+        "y": 330.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "ElectricGround"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 330.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "Contact",
+        "normally_closed": true,
+        "operation": {
+          "type": "PushButton"
+        }
+      },
+      "pos": {
+        "x": 60.0,
+        "y": 100.0
+      },
+      "rotation": 0,
+      "label": "S2"
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "Contact",
+        "normally_closed": false,
+        "operation": {
+          "type": "PushButton"
+        }
+      },
+      "pos": {
+        "x": 60.0,
+        "y": 180.0
+      },
+      "rotation": 0,
+      "label": "S1"
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "Contact",
+        "normally_closed": false,
+        "operation": {
+          "type": "Relay",
+          "label": "K1"
+        }
+      },
+      "pos": {
+        "x": 120.0,
+        "y": 180.0
+      },
+      "rotation": 0,
+      "label": "K1"
+    },
+    {
+      "id": 10,
+      "kind": {
+        "type": "Contact",
+        "normally_closed": false,
+        "operation": {
+          "type": "Relay",
+          "label": "K1"
+        }
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 180.0
+      },
+      "rotation": 0,
+      "label": "K1"
+    },
+    {
+      "id": 11,
+      "kind": {
+        "type": "Lamp"
+      },
+      "pos": {
+        "x": 260.0,
+        "y": 260.0
+      },
+      "rotation": 0,
+      "label": "H1"
+    },
+    {
+      "id": 23,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 20.0,
+        "rod_mm": 8.0,
+        "stroke_mm": 100.0,
+        "load_kg": 0.5,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 470.0,
+        "y": 120.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 24,
+      "kind": {
+        "type": "Valve",
+        "ways": "W52",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Solenoid",
+            "label": "Y1"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 450.0,
+        "y": 250.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 25,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 470.0,
+        "y": 340.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 12,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 7,
+        "port": 1
+      },
+      "b": {
+        "component": 8,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "a": {
+        "component": 7,
+        "port": 1
+      },
+      "b": {
+        "component": 9,
+        "port": 0
+      }
+    },
+    {
+      "id": 15,
+      "a": {
+        "component": 8,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 16,
+      "a": {
+        "component": 9,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 17,
+      "a": {
+        "component": 1,
+        "port": 1
+      },
+      "b": {
+        "component": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 18,
+      "a": {
+        "component": 4,
+        "port": 0
+      },
+      "b": {
+        "component": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 19,
+      "a": {
+        "component": 10,
+        "port": 1
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 20,
+      "a": {
+        "component": 10,
+        "port": 1
+      },
+      "b": {
+        "component": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 21,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 22,
+      "a": {
+        "component": 11,
+        "port": 1
+      },
+      "b": {
+        "component": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 26,
+      "a": {
+        "component": 25,
+        "port": 0
+      },
+      "b": {
+        "component": 24,
+        "port": 0
+      }
+    },
+    {
+      "id": 27,
+      "a": {
+        "component": 24,
+        "port": 3
+      },
+      "b": {
+        "component": 23,
+        "port": 0
+      }
+    },
+    {
+      "id": 28,
+      "a": {
+        "component": 24,
+        "port": 1
+      },
+      "b": {
+        "component": 23,
+        "port": 1
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 29
+}

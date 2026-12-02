@@ -77,6 +77,7 @@ fn view_json(v: PartView) -> Option<Value> {
         PartView::Level { fill } => json!({"oil_level": fill}),
         PartView::Motor { rpm, .. } => json!({"rpm": rpm}),
         PartView::Contact { closed } => json!({"closed": closed}),
+        PartView::ThreePoint { raise, lower } => json!({"raise": raise, "lower": lower}),
         PartView::Signal { volts } => json!({"volts": volts}),
         PartView::Energized { on } => json!({"energized": on}),
         PartView::None => return None,
@@ -220,11 +221,11 @@ impl Session {
 
     pub fn list_examples(&self) -> Value {
         Value::Array(
-            examples::all()
+            examples::catalog()
                 .into_iter()
-                .map(|(name, doc)| {
-                    json!({"name": name, "title": doc.title, "medium": medium_name(doc.medium),
-                        "components": doc.components.len()})
+                .map(|e| {
+                    json!({"name": e.name, "category": e.category.id(), "title": e.doc.title,
+                        "medium": medium_name(e.doc.medium), "components": e.doc.components.len()})
                 })
                 .collect(),
         )

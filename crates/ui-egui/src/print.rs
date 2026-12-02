@@ -791,14 +791,17 @@ impl FluidApp {
         let n = layout.pages.len().max(1);
         *page = (*page).min(n - 1);
         ui.horizontal(|ui| {
-            if ui.add_enabled(*page > 0, egui::Button::new("◀")).clicked() {
+            let back = ui.add_enabled_ui(*page > 0, |ui| {
+                crate::widgets::icon_button(ui, "chevron_left", "").on_hover_text("Previous page")
+            });
+            if back.inner.clicked() {
                 *page -= 1;
             }
             ui.label(format!("Page {} of {n}", *page + 1));
-            if ui
-                .add_enabled(*page + 1 < n, egui::Button::new("▶"))
-                .clicked()
-            {
+            let next = ui.add_enabled_ui(*page + 1 < n, |ui| {
+                crate::widgets::icon_button(ui, "chevron_right", "").on_hover_text("Next page")
+            });
+            if next.inner.clicked() {
                 *page += 1;
             }
             ui.label(

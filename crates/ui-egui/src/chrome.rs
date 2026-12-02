@@ -145,7 +145,7 @@ fn fonts() -> FontDefinitions {
 }
 
 /// FluidCraft's mark: a cylinder with its piston, in the accent colour (original artwork).
-fn mark(painter: &egui::Painter, at: egui::Pos2) {
+pub(crate) fn mark(painter: &egui::Painter, at: egui::Pos2) {
     let t = Tokens::get();
     let r = Rect::from_center_size(at, vec2(20.0, 12.0));
     let stroke = egui::Stroke::new(1.8, t.accent);
@@ -447,6 +447,19 @@ impl FluidApp {
                             p.icon(),
                             true,
                             self.properties_place == p,
+                        )
+                    }),
+                ),
+                group(
+                    "diagram_place",
+                    "Diagram place",
+                    &crate::diagram::DiagramPlace::ALL.map(|p| {
+                        (
+                            p.action(),
+                            p.label(),
+                            p.icon(),
+                            true,
+                            self.diagram_place == p,
                         )
                     }),
                 ),
@@ -803,14 +816,23 @@ impl FluidApp {
                 item("examples_menu", "Examples…", "examples"),
             ],
             "examples" => {
-                let mut v = vec![MenuRow::Heading("Examples".into())];
-                for (name, doc) in examples::all() {
-                    let icon = if doc.media().main() == Medium::Hydraulic {
+                // One heading per folder of examples/.
+                let mut v = Vec::new();
+                let mut heading = None;
+                for e in examples::catalog() {
+                    if heading != Some(e.category) {
+                        if heading.is_some() {
+                            v.push(MenuRow::Sep);
+                        }
+                        v.push(MenuRow::Heading(e.category.label().into()));
+                        heading = Some(e.category);
+                    }
+                    let icon = if e.doc.media().main() == Medium::Hydraulic {
                         "oil"
                     } else {
                         "air"
                     };
-                    v.push(item(&format!("example:{name}"), name, icon));
+                    v.push(item(&format!("example:{}", e.name), e.name, icon));
                 }
                 v
             }
@@ -862,6 +884,19 @@ impl FluidApp {
                         "",
                         true,
                         Some(self.library_place == place),
+                    ));
+                }
+                rows.push(MenuRow::Sep);
+                for place in crate::diagram::DiagramPlace::ALL {
+                    rows.push(with(
+                        item(
+                            place.action(),
+                            &format!("State diagram: {}", place.label()),
+                            "diagram",
+                        ),
+                        "",
+                        true,
+                        Some(self.diagram_place == place),
                     ));
                 }
                 rows.push(MenuRow::Sep);
@@ -956,6 +991,11 @@ impl FluidApp {
             }
             "library_top" => self.set_library_place(crate::library_place::LibraryPlace::Top),
             "assistant" => self.toggle_assistant(),
+            a if crate::diagram::DiagramPlace::from_action(a).is_some() => {
+                if let Some(p) = crate::diagram::DiagramPlace::from_action(a) {
+                    self.set_diagram_place(p);
+                }
+            }
             a if crate::properties_place::PropertiesPlace::from_action(a).is_some() => {
                 if let Some(p) = crate::properties_place::PropertiesPlace::from_action(a) {
                     self.properties_place = p;
@@ -1062,5 +1102,85 @@ impl FluidApp {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::{MenuRow, Tab};
+    use crate::FluidApp;
+
+    /// Every button and menu item names an icon FluidCraft has artwork for: an unknown name
+    /// draws the kit's placeholder.
+    #[test]
+    fn every_ribbon_button_and_menu_item_has_an_icon() {
+        let mut missing = Vec::new();
+        let mut app = FluidApp::new();
+        for running in [false, true] {
+            if running {
+                app.start_simulation();
+            }
+            for tab in [Tab::Circuit, Tab::Library, Tab::Simulate, Tab::View] {
+                app.ribbon_tab = tab;
+                for g in app.ribbon_groups() {
+                    let names = g
+                        .buttons
+                        .iter()
+                        .map(|b| b.icon)
+                        .chain(g.more.iter().map(|m| m.icon))
+                        .chain(g.icon);
+                    missing.extend(names.filter(|n| !crate::icons::has(n)).map(String::from));
+                }
+            }
+            for menu in ["file", "examples", "settings", "help"] {
+                for row in app.menu_rows(menu) {
+                    if let MenuRow::Item { icon, .. } = row
+                        && !crate::icons::has(icon)
+                    {
+                        missing.push(icon.to_string());
+                    }
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "no artwork for {missing:?}");
+    }
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    /// Every character in the UI's text has a glyph in FluidCraft's fonts: a symbol the fonts
+    /// lack (🗑, ⟳, ◀) draws as an empty box. Use an icon (`widgets::icon_button`) instead.
+    #[test]
+    fn every_character_in_the_ui_text_has_a_glyph() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(super::fonts());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let font = egui::FontId::proportional(14.0);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            // The program, not its tests (which may test other scripts on purpose).
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                // Inside string literals only.
+                for (i, part) in line.split('"').enumerate() {
+                    if i % 2 == 0 {
+                        continue;
+                    }
+                    for c in part.chars().filter(|c| !c.is_ascii()) {
+                        if !ctx.fonts_mut(|f| f.has_glyph(&font, c)) {
+                            missing.push((entry.file_name(), c));
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        assert!(missing.is_empty(), "no glyph for {missing:?}");
     }
 }

@@ -25,6 +25,7 @@ mod markdown;
 mod pdf;
 mod print;
 mod properties_place;
+mod tool_window;
 mod widgets;
 pub use fluidcraft_model::examples;
 mod autoroute;
@@ -138,6 +139,8 @@ pub struct FluidApp {
     /// Current-path numbers and contact tables on the ladder diagram.
     pub(crate) show_current_paths: bool,
     pub(crate) show_diagram: bool,
+    /// Where the state diagram is: docked, floating or a window of its own.
+    pub(crate) diagram_place: diagram::DiagramPlace,
     /// Seconds of history shown in the diagram.
     pub(crate) diagram_window: f32,
     /// State diagram rows the user switched on or off (others use the default).
@@ -244,6 +247,7 @@ impl FluidApp {
             show_port_numbers: true,
             show_current_paths: true,
             show_diagram: true,
+            diagram_place: diagram::DiagramPlace::Bottom,
             diagram_window: 10.0,
             diagram_rows: std::collections::HashMap::new(),
             diagram_heights: std::collections::HashMap::new(),
@@ -630,6 +634,7 @@ impl FluidApp {
         self.assistant_window(&ctx);
         self.floating_library(&ctx, &theme);
         self.floating_properties(&ctx);
+        self.diagram_elsewhere(&ctx, &theme);
         self.library_gallery_popup(&ctx, &theme);
         if self.integrated_titlebar {
             // Without OS decorations the window's edges resize it.
@@ -662,7 +667,10 @@ impl FluidApp {
         let t = solidcraft_theme::Tokens::get();
         let container = kit::Container::new(&ctx, kit::Surface::Panel);
         let margin = egui::Margin::same(t.space_8 as i8);
-        if self.show_diagram && (self.sim.is_some() || self.last_history.is_some()) {
+        if self.show_diagram
+            && self.diagram_place == diagram::DiagramPlace::Bottom
+            && (self.sim.is_some() || self.last_history.is_some())
+        {
             let panel = container
                 .edge("diagram", kit::Edge::Bottom)
                 .resizable(true)

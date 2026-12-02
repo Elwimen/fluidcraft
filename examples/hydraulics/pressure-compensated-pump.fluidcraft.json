@@ -1,0 +1,188 @@
+{
+  "format": 2,
+  "title": "Pressure-compensated pump and pilot-operated relief",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 40.0,
+        "rod_mm": 22.0,
+        "stroke_mm": 200.0,
+        "load_kg": 20.0,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 330.0,
+        "y": 60.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W43",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Lever"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "right": [
+          {
+            "type": "Lever"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 40.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "HydraulicPump",
+        "flow_l_min": 10.0,
+        "variable": true,
+        "displacement_pct": 100.0,
+        "compensator_bar": 50.0
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 340.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "PilotRelief",
+        "set_bar": 70.0
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 300.0
+      },
+      "rotation": 0,
+      "label": "V2"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "Tank"
+      },
+      "pos": {
+        "x": 400.0,
+        "y": 340.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "PressureGauge"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 220.0
+      },
+      "rotation": 0,
+      "label": "G1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 7,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "a": {
+        "component": 2,
+        "port": 2
+      },
+      "b": {
+        "component": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "a": {
+        "component": 2,
+        "port": 3
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 6,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Hydraulic",
+  "next_id": 13
+}

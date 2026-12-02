@@ -6,7 +6,74 @@ use egui::{Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use fluidcraft_model::ComponentId;
 use fluidcraft_sim::{History, Trace, TraceKind};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{FileAction, FluidApp, Theme};
+
+/// Where the state diagram is: docked under the sheet, floating over it, or a window of its
+/// own (with the main window's decoration).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagramPlace {
+    #[default]
+    Bottom,
+    Floating,
+    Window,
+}
+
+impl DiagramPlace {
+    pub const ALL: [DiagramPlace; 3] = [
+        DiagramPlace::Bottom,
+        DiagramPlace::Floating,
+        DiagramPlace::Window,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DiagramPlace::Bottom => "Bottom",
+            DiagramPlace::Floating => "Floating",
+            DiagramPlace::Window => "Window",
+        }
+    }
+
+    /// What its button says it does.
+    pub fn tip(self) -> &'static str {
+        match self {
+            DiagramPlace::Bottom => "Dock under the sheet",
+            DiagramPlace::Floating => "Float over the sheet",
+            DiagramPlace::Window => "Detach into a window of its own",
+        }
+    }
+
+    /// The command id of the View menu item and ribbon button.
+    pub fn action(self) -> &'static str {
+        match self {
+            DiagramPlace::Bottom => "diagram_bottom",
+            DiagramPlace::Floating => "diagram_floating",
+            DiagramPlace::Window => "diagram_window",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            DiagramPlace::Bottom => "dock_bottom",
+            DiagramPlace::Floating => "dock_float",
+            DiagramPlace::Window => "dock_window",
+        }
+    }
+
+    pub fn from_action(action: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.action() == action)
+    }
+}
+
+/// The state diagram's window when detached.
+const DIAGRAM_WINDOW: crate::tool_window::ToolWindow = crate::tool_window::ToolWindow {
+    key: "fluidcraft_state_diagram",
+    title: "State diagram",
+    size: [900.0, 360.0],
+    min_size: [420.0, 200.0],
+};
 
 const ROW_HEIGHT: f32 = 44.0;
 /// Range a row can be dragged to, and the height of its drag handle.
@@ -117,6 +184,46 @@ impl FluidApp {
         }
     }
 
+    /// Put the state diagram somewhere (and show it).
+    pub(crate) fn set_diagram_place(&mut self, place: DiagramPlace) {
+        self.diagram_place = place;
+        self.show_diagram = true;
+    }
+
+    /// The state diagram when it is not docked: floating over the sheet, or in its own
+    /// window. Closing either docks it again.
+    pub(crate) fn diagram_elsewhere(&mut self, ctx: &egui::Context, theme: &Theme) {
+        if !self.show_diagram
+            || self.diagram_place == DiagramPlace::Bottom
+            || (self.sim.is_none() && self.last_history.is_none())
+        {
+            return;
+        }
+        let open = match self.diagram_place {
+            DiagramPlace::Floating => {
+                let mut open = true;
+                solidcraft_ui_kit::Container::new(ctx, solidcraft_ui_kit::Surface::Panel)
+                    .window("State diagram")
+                    .id(egui::Id::unique("fluidcraft_floating_diagram"))
+                    .default_pos([80.0, ctx.content_rect().bottom() - 360.0])
+                    .default_size([760.0, 280.0])
+                    .resizable(true)
+                    .collapsible(true)
+                    .open(&mut open)
+                    .show(ctx, |ui| self.diagram(ui, theme));
+                open
+            }
+            DiagramPlace::Window => {
+                let integrated = self.integrated_titlebar;
+                DIAGRAM_WINDOW.show(ctx, integrated, |ui| self.diagram(ui, theme))
+            }
+            DiagramPlace::Bottom => true,
+        };
+        if !open {
+            self.diagram_place = DiagramPlace::Bottom;
+        }
+    }
+
     pub(crate) fn diagram(&mut self, ui: &mut Ui, theme: &Theme) {
         let mut window = self.diagram_window;
         let mut changes: Vec<(ComponentId, bool)> = Vec::new();
@@ -125,6 +232,7 @@ impl FluidApp {
         let Some(history) = self.history() else {
             return;
         };
+        let mut place = None;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("State diagram").strong());
             ui.separator();
@@ -170,9 +278,24 @@ impl FluidApp {
             if self.sim.is_none() {
                 ui.label(egui::RichText::new("(last run)").weak());
             }
+            // Where it is, at the right end: the other places as buttons.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for p in DiagramPlace::ALL.into_iter().rev() {
+                    if p != self.diagram_place
+                        && crate::widgets::icon_button(ui, p.icon(), "")
+                            .on_hover_text(p.tip())
+                            .clicked()
+                    {
+                        place = Some(p);
+                    }
+                }
+            });
         });
         let csv = export.then(|| history.to_csv(|t| self.component_name(t.id)));
         self.diagram_window = window;
+        if let Some(p) = place {
+            self.diagram_place = p;
+        }
         if reset_heights {
             self.diagram_heights.clear();
         }
@@ -440,5 +563,21 @@ mod tests {
         assert!(!shown_by_default(TraceKind::Valve {
             three_position: false
         }));
+    }
+
+    #[test]
+    fn diagram_places_round_trip_and_choosing_one_shows_it() {
+        for p in DiagramPlace::ALL {
+            assert_eq!(DiagramPlace::from_action(p.action()), Some(p));
+        }
+        assert_eq!(DiagramPlace::from_action("properties_left"), None);
+        let mut app = crate::FluidApp::new();
+        app.show_diagram = false;
+        app.set_diagram_place(DiagramPlace::Window);
+        assert!(app.show_diagram && app.diagram_place == DiagramPlace::Window);
+        // Kept with the preferences.
+        let mut again = crate::FluidApp::new();
+        again.apply_preferences(&app.preferences());
+        assert_eq!(again.diagram_place, DiagramPlace::Window);
     }
 }

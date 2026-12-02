@@ -24,6 +24,7 @@ struct Prefs {
     library_place: Option<crate::library_place::LibraryPlace>,
     library_collapsed: Option<Vec<String>>,
     properties_place: Option<crate::properties_place::PropertiesPlace>,
+    diagram_place: Option<crate::diagram::DiagramPlace>,
 }
 
 /// Longest preferences text accepted; anything larger is not ours.
@@ -44,6 +45,7 @@ impl FluidApp {
             library_place: Some(self.library_place),
             library_collapsed: Some(self.library_collapsed.iter().cloned().collect()),
             properties_place: Some(self.properties_place),
+            diagram_place: Some(self.diagram_place),
         };
         serde_json::to_string(&p).unwrap_or_default()
     }
@@ -85,6 +87,9 @@ impl FluidApp {
         }
         if let Some(place) = p.properties_place {
             self.properties_place = place;
+        }
+        if let Some(place) = p.diagram_place {
+            self.diagram_place = place;
         }
         if let Some(list) = p.library_collapsed {
             self.library_collapsed = list

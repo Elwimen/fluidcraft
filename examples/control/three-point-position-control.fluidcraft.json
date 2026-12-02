@@ -1,0 +1,330 @@
+{
+  "format": 2,
+  "title": "Three-point position control with a ramped setpoint",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 20.0,
+        "rod_mm": 8.0,
+        "stroke_mm": 200.0,
+        "load_kg": 0.5,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 520.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W53",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Solenoid",
+            "label": "Y1"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "right": [
+          {
+            "type": "Solenoid",
+            "label": "Y2"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 20.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 500.0,
+        "y": 220.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 520.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "AnalogSetpoint",
+        "volts": 5.0
+      },
+      "pos": {
+        "x": 40.0,
+        "y": 110.0
+      },
+      "rotation": 0,
+      "label": "W1"
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "AnalogRateLimiter",
+        "rate_v_s": 2.0
+      },
+      "pos": {
+        "x": 120.0,
+        "y": 110.0
+      },
+      "rotation": 0,
+      "label": "N1"
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "AnalogPositionSensor",
+        "cylinder": "A1"
+      },
+      "pos": {
+        "x": 120.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "B1"
+    },
+    {
+      "id": 10,
+      "kind": {
+        "type": "ThreePointController",
+        "deadband_v": 0.3,
+        "hysteresis_v": 0.1
+      },
+      "pos": {
+        "x": 260.0,
+        "y": 160.0
+      },
+      "rotation": 0,
+      "label": "N2"
+    },
+    {
+      "id": 14,
+      "kind": {
+        "type": "ElectricSupply"
+      },
+      "pos": {
+        "x": 260.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 15,
+      "kind": {
+        "type": "SolenoidCoil"
+      },
+      "pos": {
+        "x": 260.0,
+        "y": 250.0
+      },
+      "rotation": 0,
+      "label": "Y1"
+    },
+    {
+      "id": 16,
+      "kind": {
+        "type": "SolenoidCoil"
+      },
+      "pos": {
+        "x": 340.0,
+        "y": 250.0
+      },
+      "rotation": 0,
+      "label": "Y2"
+    },
+    {
+      "id": 17,
+      "kind": {
+        "type": "ElectricGround"
+      },
+      "pos": {
+        "x": 260.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 18,
+      "kind": {
+        "type": "ElectricGround"
+      },
+      "pos": {
+        "x": 340.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": ""
+    }
+  ],
+  "lines": [
+    {
+      "id": 4,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "a": {
+        "component": 2,
+        "port": 3
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 7,
+        "port": 0
+      },
+      "b": {
+        "component": 8,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 8,
+        "port": 1
+      },
+      "b": {
+        "component": 10,
+        "port": 4
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 9,
+        "port": 0
+      },
+      "b": {
+        "component": 10,
+        "port": 5
+      }
+    },
+    {
+      "id": 19,
+      "a": {
+        "component": 14,
+        "port": 0
+      },
+      "b": {
+        "component": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 20,
+      "a": {
+        "component": 10,
+        "port": 1
+      },
+      "b": {
+        "component": 15,
+        "port": 0
+      }
+    },
+    {
+      "id": 21,
+      "a": {
+        "component": 15,
+        "port": 1
+      },
+      "b": {
+        "component": 17,
+        "port": 0
+      }
+    },
+    {
+      "id": 22,
+      "a": {
+        "component": 14,
+        "port": 0
+      },
+      "b": {
+        "component": 10,
+        "port": 2
+      }
+    },
+    {
+      "id": 23,
+      "a": {
+        "component": 10,
+        "port": 3
+      },
+      "b": {
+        "component": 16,
+        "port": 0
+      }
+    },
+    {
+      "id": 24,
+      "a": {
+        "component": 16,
+        "port": 1
+      },
+      "b": {
+        "component": 18,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 25
+}

@@ -1,0 +1,305 @@
+{
+  "format": 2,
+  "title": "Two-point pressure control of a reservoir",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 380.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W22",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Solenoid",
+            "label": "Y1"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 410.0,
+        "y": 290.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "Reservoir",
+        "volume_l": 1.0
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 170.0
+      },
+      "rotation": 0,
+      "label": "Z1"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "Throttle",
+        "opening_pct": 15.0
+      },
+      "pos": {
+        "x": 520.0,
+        "y": 90.0
+      },
+      "rotation": 0,
+      "label": "V2"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "AnalogPressureSensor",
+        "range_bar": 10.0
+      },
+      "pos": {
+        "x": 320.0,
+        "y": 90.0
+      },
+      "rotation": 0,
+      "label": "B1"
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "AnalogSetpoint",
+        "volts": 4.0
+      },
+      "pos": {
+        "x": 120.0,
+        "y": 120.0
+      },
+      "rotation": 0,
+      "label": "W1"
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "TwoPointController",
+        "hysteresis_v": 1.0
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 220.0
+      },
+      "rotation": 0,
+      "label": "N1"
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "ElectricSupply"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 140.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "SolenoidCoil"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 300.0
+      },
+      "rotation": 0,
+      "label": "Y1"
+    },
+    {
+      "id": 10,
+      "kind": {
+        "type": "ElectricGround"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 370.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 14,
+      "kind": {
+        "type": "Silencer"
+      },
+      "pos": {
+        "x": 520.0,
+        "y": 20.0
+      },
+      "rotation": 0,
+      "label": ""
+    }
+  ],
+  "lines": [
+    {
+      "id": 11,
+      "a": {
+        "component": 1,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 15,
+      "a": {
+        "component": 4,
+        "port": 1
+      },
+      "b": {
+        "component": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 16,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 17,
+      "a": {
+        "component": 6,
+        "port": 0
+      },
+      "b": {
+        "component": 7,
+        "port": 2
+      },
+      "waypoints": [
+        {
+          "x": 150.0,
+          "y": 120.0
+        },
+        {
+          "x": 150.0,
+          "y": 210.0
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "a": {
+        "component": 5,
+        "port": 1
+      },
+      "b": {
+        "component": 7,
+        "port": 3
+      },
+      "waypoints": [
+        {
+          "x": 350.0,
+          "y": 90.0
+        },
+        {
+          "x": 350.0,
+          "y": 50.0
+        },
+        {
+          "x": 90.0,
+          "y": 50.0
+        },
+        {
+          "x": 90.0,
+          "y": 230.0
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "a": {
+        "component": 8,
+        "port": 0
+      },
+      "b": {
+        "component": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 20,
+      "a": {
+        "component": 7,
+        "port": 1
+      },
+      "b": {
+        "component": 9,
+        "port": 0
+      }
+    },
+    {
+      "id": 21,
+      "a": {
+        "component": 9,
+        "port": 1
+      },
+      "b": {
+        "component": 10,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 22
+}

@@ -1,0 +1,270 @@
+{
+  "format": 2,
+  "title": "Two-hand safety start (AND) with an OR override",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "SingleActingCylinder",
+        "bore_mm": 20.0,
+        "rod_mm": 8.0,
+        "stroke_mm": 50.0,
+        "load_kg": 0.5,
+        "spring_n": 15.0,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "spring_extends": false
+      },
+      "pos": {
+        "x": 330.0,
+        "y": 60.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "ShuttleValve"
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 140.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "TwoPressureValve"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 220.0
+      },
+      "rotation": 0,
+      "label": "V2"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "PushButton"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 110.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": "Left hand"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "PushButton"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 270.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": "Right hand"
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "PushButton"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": "Setup"
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "Junction"
+      },
+      "pos": {
+        "x": 280.0,
+        "y": 400.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 280.0,
+        "y": 460.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 9,
+      "a": {
+        "component": 8,
+        "port": 0
+      },
+      "b": {
+        "component": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 7,
+        "port": 0
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 7,
+        "port": 0
+      },
+      "b": {
+        "component": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 7,
+        "port": 0
+      },
+      "b": {
+        "component": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 4,
+        "port": 1
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "a": {
+        "component": 5,
+        "port": 1
+      },
+      "b": {
+        "component": 3,
+        "port": 1
+      }
+    },
+    {
+      "id": 15,
+      "a": {
+        "component": 3,
+        "port": 2
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 16,
+      "a": {
+        "component": 6,
+        "port": 1
+      },
+      "b": {
+        "component": 2,
+        "port": 1
+      }
+    },
+    {
+      "id": 17,
+      "a": {
+        "component": 2,
+        "port": 2
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 18
+}

@@ -1,0 +1,224 @@
+{
+  "format": 2,
+  "title": "PID position control with a setpoint ramp and command limit",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 20.0,
+        "rod_mm": 8.0,
+        "stroke_mm": 200.0,
+        "load_kg": 0.5,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 560.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "ProportionalValve",
+        "command_pct": 0.0,
+        "flow_l_min": 400.0
+      },
+      "pos": {
+        "x": 540.0,
+        "y": 220.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 560.0,
+        "y": 320.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "AnalogSetpoint",
+        "volts": 8.0
+      },
+      "pos": {
+        "x": 40.0,
+        "y": 150.0
+      },
+      "rotation": 0,
+      "label": "W1"
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "AnalogRateLimiter",
+        "rate_v_s": 1.0
+      },
+      "pos": {
+        "x": 130.0,
+        "y": 150.0
+      },
+      "rotation": 0,
+      "label": "N1"
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "AnalogPositionSensor",
+        "cylinder": "A1"
+      },
+      "pos": {
+        "x": 130.0,
+        "y": 240.0
+      },
+      "rotation": 0,
+      "label": "B1"
+    },
+    {
+      "id": 10,
+      "kind": {
+        "type": "Controller",
+        "kp": 3.0,
+        "ki": 0.5,
+        "kd": 0.0,
+        "out_min_v": -10.0,
+        "out_max_v": 10.0,
+        "setpoint_weight": 1.0,
+        "d_filter_s": 0.01
+      },
+      "pos": {
+        "x": 260.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "N2"
+    },
+    {
+      "id": 11,
+      "kind": {
+        "type": "AnalogScale",
+        "gain": 1.0,
+        "offset_v": 0.0,
+        "min_v": -4.0,
+        "max_v": 4.0
+      },
+      "pos": {
+        "x": 380.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "N3"
+    }
+  ],
+  "lines": [
+    {
+      "id": 4,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "a": {
+        "component": 2,
+        "port": 3
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 7,
+        "port": 0
+      },
+      "b": {
+        "component": 8,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 8,
+        "port": 1
+      },
+      "b": {
+        "component": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "a": {
+        "component": 9,
+        "port": 0
+      },
+      "b": {
+        "component": 10,
+        "port": 1
+      }
+    },
+    {
+      "id": 15,
+      "a": {
+        "component": 10,
+        "port": 2
+      },
+      "b": {
+        "component": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 16,
+      "a": {
+        "component": 11,
+        "port": 1
+      },
+      "b": {
+        "component": 2,
+        "port": 5
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 17
+}

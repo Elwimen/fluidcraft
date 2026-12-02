@@ -1,0 +1,177 @@
+{
+  "format": 2,
+  "title": "Double-acting cylinder, lever valve, meter-out speed control",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 25.0,
+        "rod_mm": 10.0,
+        "stroke_mm": 100.0,
+        "load_kg": 1.0,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "OneWayFlowControl",
+        "opening_pct": 25.0
+      },
+      "pos": {
+        "x": 270.0,
+        "y": 160.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "OneWayFlowControl",
+        "opening_pct": 10.0
+      },
+      "pos": {
+        "x": 330.0,
+        "y": 160.0
+      },
+      "rotation": 0,
+      "label": "V2"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "Valve",
+        "ways": "W52",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Lever"
+          }
+        ],
+        "right": [],
+        "detent": true,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 280.0,
+        "y": 260.0
+      },
+      "rotation": 0,
+      "label": "V3"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 340.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "PressureGauge"
+      },
+      "pos": {
+        "x": 380.0,
+        "y": 100.0
+      },
+      "rotation": 0,
+      "label": "G1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 7,
+      "a": {
+        "component": 5,
+        "port": 0
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "a": {
+        "component": 4,
+        "port": 3
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 4,
+        "port": 1
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 6,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 13
+}

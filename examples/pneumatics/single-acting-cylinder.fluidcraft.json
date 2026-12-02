@@ -1,0 +1,99 @@
+{
+  "format": 2,
+  "title": "Direct control of a single-acting cylinder",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "SingleActingCylinder",
+        "bore_mm": 20.0,
+        "rod_mm": 8.0,
+        "stroke_mm": 50.0,
+        "load_kg": 0.5,
+        "spring_n": 15.0,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "spring_extends": false
+      },
+      "pos": {
+        "x": 230.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "PushButton"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 190.0,
+        "y": 180.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 260.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 4,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 6
+}

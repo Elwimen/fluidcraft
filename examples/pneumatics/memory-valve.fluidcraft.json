@@ -1,0 +1,235 @@
+{
+  "format": 2,
+  "title": "Indirect control: start and stop buttons with a memory valve",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 20.0,
+        "rod_mm": 8.0,
+        "stroke_mm": 100.0,
+        "load_kg": 0.5,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 60.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W52",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Pilot"
+          }
+        ],
+        "right": [
+          {
+            "type": "Pilot"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 290.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "PushButton"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 130.0,
+        "y": 300.0
+      },
+      "rotation": 0,
+      "label": "Start"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "PushButton"
+          }
+        ],
+        "right": [
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 470.0,
+        "y": 300.0
+      },
+      "rotation": 0,
+      "label": "Stop"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "Junction"
+      },
+      "pos": {
+        "x": 310.0,
+        "y": 360.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 310.0,
+        "y": 420.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 7,
+      "a": {
+        "component": 6,
+        "port": 0
+      },
+      "b": {
+        "component": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "a": {
+        "component": 5,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "a": {
+        "component": 5,
+        "port": 0
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 5,
+        "port": 0
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 2,
+        "port": 5
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 4,
+        "port": 1
+      },
+      "b": {
+        "component": 2,
+        "port": 6
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 2,
+        "port": 3
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 15
+}

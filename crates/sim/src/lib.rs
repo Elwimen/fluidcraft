@@ -208,6 +208,13 @@ impl TraceKind {
             PartView::Gauge { bar } => (TraceKind::Pressure, bar),
             PartView::Cup { vacuum_bar, .. } => (TraceKind::Vacuum, vacuum_bar),
             PartView::Contact { closed } => (TraceKind::Binary, on(closed)),
+            // Raise +1, hold 0, lower −1: drawn like a three-position valve.
+            PartView::ThreePoint { raise, lower } => (
+                TraceKind::Valve {
+                    three_position: true,
+                },
+                on(raise) - on(lower),
+            ),
             PartView::Energized { on: e } => (TraceKind::Binary, on(e)),
             PartView::Open { open } => (TraceKind::Binary, on(open)),
             PartView::Flow { l_min } => (TraceKind::Flow, l_min),
@@ -326,6 +333,11 @@ pub enum PartView {
     /// Electrical contact: conducting or not.
     Contact {
         closed: bool,
+    },
+    /// Three-point controller: its raise (13-14) and lower (23-24) contacts.
+    ThreePoint {
+        raise: bool,
+        lower: bool,
     },
     /// Relay coil, valve solenoid or lamp: energized or not.
     Energized {
@@ -577,6 +589,7 @@ impl Simulation {
         if let Some(v) = self.electric.view(id) {
             return match v {
                 ElectricView::Contact { closed } => PartView::Contact { closed },
+                ElectricView::ThreePoint { raise, lower } => PartView::ThreePoint { raise, lower },
                 ElectricView::Load { energized } => PartView::Energized { on: energized },
                 ElectricView::Count { count, preset } => PartView::Count { count, preset },
             };

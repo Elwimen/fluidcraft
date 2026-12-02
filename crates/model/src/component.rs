@@ -459,7 +459,10 @@ pub enum ComponentKind {
     AnalogFlowSensor {
         range_l_min: f64,
     },
-    /// PID controller: Y = Kp·e + Ki·∫e + Kd·de/dt with e = W − X, limited to the output range.
+    /// PID controller: Y = Kp·(b·W − X) + Ki·∫e − Kd·dX/dt with e = W − X, limited to the
+    /// output range. The derivative acts on the measurement (no kick on a setpoint step),
+    /// through a first-order filter of `d_filter_s`; `setpoint_weight` (b) softens the
+    /// proportional answer to setpoint steps.
     Controller {
         kp: f64,
         #[serde(default)]
@@ -470,6 +473,47 @@ pub enum ComponentKind {
         out_min_v: f64,
         #[serde(default = "default_out_max")]
         out_max_v: f64,
+        #[serde(default = "default_one")]
+        setpoint_weight: f64,
+        #[serde(default)]
+        d_filter_s: f64,
+    },
+    /// Two-point (on/off) controller: its contact closes when X falls `hysteresis_v / 2`
+    /// below W and opens when X rises as far above it. Swap W and X to act on "too high".
+    TwoPointController {
+        hysteresis_v: f64,
+    },
+    /// Three-point controller: contact 13-14 ("raise") closes when X is more than
+    /// `deadband_v` below W, contact 23-24 ("lower") when it is that far above; each opens
+    /// again `hysteresis_v` inside the dead band. Drives a 5/3 solenoid valve to a position.
+    ThreePointController {
+        deadband_v: f64,
+        hysteresis_v: f64,
+    },
+    /// Summing point: Y = gain_a·A + gain_b·B + offset (a gain of −1 subtracts).
+    AnalogSum {
+        gain_a: f64,
+        gain_b: f64,
+        #[serde(default)]
+        offset_v: f64,
+    },
+    /// Gain and limiter: Y = gain·U + offset, held within `min_v` … `max_v`.
+    AnalogScale {
+        gain: f64,
+        #[serde(default)]
+        offset_v: f64,
+        #[serde(default = "default_out_min")]
+        min_v: f64,
+        #[serde(default = "default_out_max")]
+        max_v: f64,
+    },
+    /// Rate limiter (ramp): Y follows U at most `rate_v_s` volts per second.
+    AnalogRateLimiter {
+        rate_v_s: f64,
+    },
+    /// First-order lag (PT1): Y approaches U with time constant `time_s`.
+    AnalogLag {
+        time_s: f64,
     },
     /// Analog comparator: a 24 V contact switched while the voltage at U is above
     /// `threshold_v`.
@@ -572,6 +616,10 @@ fn default_out_min() -> f64 {
 
 fn default_out_max() -> f64 {
     10.0
+}
+
+fn default_one() -> f64 {
+    1.0
 }
 
 /// Largest analog voltage magnitude anywhere, V.
@@ -842,7 +890,21 @@ impl ComponentKind {
             ComponentKind::AnalogSetpoint { .. } => &["volts"],
             ComponentKind::AnalogPressureSensor { .. } => &["range_bar"],
             ComponentKind::AnalogFlowSensor { .. } => &["range_l_min"],
-            ComponentKind::Controller { .. } => &["kp", "ki", "kd", "out_min_v", "out_max_v"],
+            ComponentKind::Controller { .. } => &[
+                "kp",
+                "ki",
+                "kd",
+                "out_min_v",
+                "out_max_v",
+                "setpoint_weight",
+                "d_filter_s",
+            ],
+            ComponentKind::TwoPointController { .. } => &["hysteresis_v"],
+            ComponentKind::ThreePointController { .. } => &["deadband_v", "hysteresis_v"],
+            ComponentKind::AnalogSum { .. } => &["gain_a", "gain_b", "offset_v"],
+            ComponentKind::AnalogScale { .. } => &["gain", "offset_v", "min_v", "max_v"],
+            ComponentKind::AnalogRateLimiter { .. } => &["rate_v_s"],
+            ComponentKind::AnalogLag { .. } => &["time_s"],
             ComponentKind::AnalogComparator { .. } => &["threshold_v"],
             _ => &[],
         }
@@ -1570,7 +1632,51 @@ impl ComponentKind {
                     kd: 0.0,
                     out_min_v: -10.0,
                     out_max_v: 10.0,
+                    setpoint_weight: 1.0,
+                    d_filter_s: 0.01,
                 },
+            ),
+            e(
+                "Analog",
+                "Two-point controller (on/off)",
+                ComponentKind::TwoPointController { hysteresis_v: 0.5 },
+            ),
+            e(
+                "Analog",
+                "Three-point controller",
+                ComponentKind::ThreePointController {
+                    deadband_v: 0.3,
+                    hysteresis_v: 0.1,
+                },
+            ),
+            e(
+                "Analog",
+                "Summing point",
+                ComponentKind::AnalogSum {
+                    gain_a: 1.0,
+                    gain_b: 1.0,
+                    offset_v: 0.0,
+                },
+            ),
+            e(
+                "Analog",
+                "Gain and limiter",
+                ComponentKind::AnalogScale {
+                    gain: 1.0,
+                    offset_v: 0.0,
+                    min_v: -10.0,
+                    max_v: 10.0,
+                },
+            ),
+            e(
+                "Analog",
+                "Rate limiter (ramp)",
+                ComponentKind::AnalogRateLimiter { rate_v_s: 2.0 },
+            ),
+            e(
+                "Analog",
+                "Lag (PT1)",
+                ComponentKind::AnalogLag { time_s: 0.5 },
             ),
             e(
                 "Analog",
@@ -1830,6 +1936,12 @@ impl ComponentKind {
             ComponentKind::AnalogPositionSensor { .. } => "Analog position sensor",
             ComponentKind::AnalogFlowSensor { .. } => "Analog flow sensor",
             ComponentKind::Controller { .. } => "PID controller",
+            ComponentKind::TwoPointController { .. } => "Two-point controller",
+            ComponentKind::ThreePointController { .. } => "Three-point controller",
+            ComponentKind::AnalogSum { .. } => "Summing point",
+            ComponentKind::AnalogScale { .. } => "Gain and limiter",
+            ComponentKind::AnalogRateLimiter { .. } => "Rate limiter",
+            ComponentKind::AnalogLag { .. } => "Lag (PT1)",
             ComponentKind::AnalogComparator { .. } => "Analog comparator",
             ComponentKind::SolenoidCoil => "Valve solenoid",
             ComponentKind::Lamp => "Indicator lamp",
@@ -1902,7 +2014,13 @@ impl ComponentKind {
             ComponentKind::AnalogPressureSensor { .. }
             | ComponentKind::AnalogPositionSensor { .. }
             | ComponentKind::AnalogFlowSensor { .. } => "B",
-            ComponentKind::Controller { .. } => "N",
+            ComponentKind::Controller { .. }
+            | ComponentKind::TwoPointController { .. }
+            | ComponentKind::ThreePointController { .. }
+            | ComponentKind::AnalogSum { .. }
+            | ComponentKind::AnalogScale { .. }
+            | ComponentKind::AnalogRateLimiter { .. }
+            | ComponentKind::AnalogLag { .. } => "N",
             ComponentKind::AnalogComparator { .. } => "K",
             ComponentKind::SolenoidCoil => "Y",
             ComponentKind::Lamp => "H",
@@ -1921,6 +2039,8 @@ impl ComponentKind {
                 | ComponentKind::RelayCoil { .. }
                 | ComponentKind::CounterCoil { .. }
                 | ComponentKind::AnalogComparator { .. }
+                | ComponentKind::TwoPointController { .. }
+                | ComponentKind::ThreePointController { .. }
                 | ComponentKind::SolenoidCoil
                 | ComponentKind::Lamp
         )
@@ -2200,6 +2320,30 @@ impl ComponentKind {
                 port("X", -30.0, 10.0, Analog),
                 port("Y", 30.0, 0.0, Analog),
             ],
+            ComponentKind::TwoPointController { .. } => vec![
+                port("13", 0.0, -20.0, Electric),
+                port("14", 0.0, 20.0, Electric),
+                port("W", -40.0, -10.0, Analog),
+                port("X", -40.0, 10.0, Analog),
+            ],
+            ComponentKind::ThreePointController { .. } => vec![
+                port("13", 0.0, -20.0, Electric),
+                port("14", 0.0, 20.0, Electric),
+                port("23", 20.0, -20.0, Electric),
+                port("24", 20.0, 20.0, Electric),
+                port("W", -40.0, -10.0, Analog),
+                port("X", -40.0, 10.0, Analog),
+            ],
+            ComponentKind::AnalogSum { .. } => vec![
+                port("A", -30.0, -10.0, Analog),
+                port("B", -30.0, 10.0, Analog),
+                port("Y", 30.0, 0.0, Analog),
+            ],
+            ComponentKind::AnalogScale { .. }
+            | ComponentKind::AnalogRateLimiter { .. }
+            | ComponentKind::AnalogLag { .. } => {
+                vec![port("U", -30.0, 0.0, Analog), port("Y", 30.0, 0.0, Analog)]
+            }
             ComponentKind::AnalogComparator {
                 normally_closed, ..
             } => {
@@ -2497,13 +2641,51 @@ impl ComponentKind {
                 kd,
                 out_min_v,
                 out_max_v,
+                setpoint_weight,
+                d_filter_s,
             } => {
                 range("kp", *kp, 0.0, 1000.0)?;
                 range("ki", *ki, 0.0, 1000.0)?;
                 range("kd", *kd, 0.0, 100.0)?;
+                range("setpoint_weight", *setpoint_weight, 0.0, 1.0)?;
+                range("d_filter_s", *d_filter_s, 0.0, 10.0)?;
                 range("out_min_v", *out_min_v, -MAX_VOLTS, MAX_VOLTS)?;
                 range("out_max_v", *out_max_v, *out_min_v, MAX_VOLTS)
             }
+            ComponentKind::TwoPointController { hysteresis_v } => {
+                range("hysteresis_v", *hysteresis_v, 0.0, MAX_VOLTS)
+            }
+            ComponentKind::ThreePointController {
+                deadband_v,
+                hysteresis_v,
+            } => {
+                range("deadband_v", *deadband_v, 0.0, MAX_VOLTS)?;
+                range("hysteresis_v", *hysteresis_v, 0.0, *deadband_v)
+            }
+            ComponentKind::AnalogSum {
+                gain_a,
+                gain_b,
+                offset_v,
+            } => {
+                range("gain_a", *gain_a, -100.0, 100.0)?;
+                range("gain_b", *gain_b, -100.0, 100.0)?;
+                range("offset_v", *offset_v, -MAX_VOLTS, MAX_VOLTS)
+            }
+            ComponentKind::AnalogScale {
+                gain,
+                offset_v,
+                min_v,
+                max_v,
+            } => {
+                range("gain", *gain, -100.0, 100.0)?;
+                range("offset_v", *offset_v, -MAX_VOLTS, MAX_VOLTS)?;
+                range("min_v", *min_v, -MAX_VOLTS, MAX_VOLTS)?;
+                range("max_v", *max_v, *min_v, MAX_VOLTS)
+            }
+            ComponentKind::AnalogRateLimiter { rate_v_s } => {
+                range("rate_v_s", *rate_v_s, 0.001, 1000.0)
+            }
+            ComponentKind::AnalogLag { time_s } => range("time_s", *time_s, 0.0, 3600.0),
             ComponentKind::AnalogComparator { threshold_v, .. } => {
                 range("threshold_v", *threshold_v, -MAX_VOLTS, MAX_VOLTS)
             }

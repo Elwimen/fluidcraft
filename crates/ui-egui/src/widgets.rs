@@ -402,6 +402,32 @@ fn rail(ui: &Ui) -> egui::Color32 {
     ui.visuals().weak_text_color().gamma_multiply(0.3)
 }
 
+/// A button showing one of FluidCraft's icons, then `label` (may be empty). Icons are
+/// painted, not typed: the UI font has no glyphs for symbols such as ⟳.
+pub(crate) fn icon_button(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    let side = (h - 6.0).max(8.0);
+    // Room for the icon: spaces before the label (a bare icon gets a square button).
+    let text = if label.is_empty() {
+        String::new()
+    } else {
+        format!("      {label}")
+    };
+    let response = ui.add(egui::Button::new(text).min_size(egui::vec2(h, h)));
+    let left = if label.is_empty() {
+        response.rect.center().x - side / 2.0
+    } else {
+        response.rect.left() + 4.0
+    };
+    let at = egui::Rect::from_min_size(
+        egui::pos2(left, response.rect.center().y - side / 2.0),
+        egui::vec2(side, side),
+    );
+    let ink = ui.style().interact(&response).text_color();
+    solidcraft_ui_kit::icons::paint_ink(ui.painter(), at, icon, ink);
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,203 @@
+{
+  "format": 2,
+  "title": "Vacuum gripper with a vacuum switch",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "VacuumGenerator",
+        "max_vacuum_bar": 0.85
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "SuctionCup",
+        "diameter_mm": 40.0,
+        "load_kg": 2.0
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 190.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Lever"
+          }
+        ],
+        "right": [],
+        "detent": true,
+        "exhausts": [],
+        "flow_l_min": 200.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 110.0,
+        "y": 300.0
+      },
+      "rotation": 0,
+      "label": "Grip"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 6.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 120.0,
+        "y": 380.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 5,
+      "kind": {
+        "type": "VacuumSwitch",
+        "normally_closed": false,
+        "threshold_bar": 0.6
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 150.0
+      },
+      "rotation": 0,
+      "label": "B1"
+    },
+    {
+      "id": 6,
+      "kind": {
+        "type": "ElectricSupply"
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 60.0
+      },
+      "rotation": 0,
+      "label": ""
+    },
+    {
+      "id": 7,
+      "kind": {
+        "type": "Lamp"
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 240.0
+      },
+      "rotation": 0,
+      "label": "H1"
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "ElectricGround"
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 310.0
+      },
+      "rotation": 0,
+      "label": ""
+    }
+  ],
+  "lines": [
+    {
+      "id": 9,
+      "a": {
+        "component": 4,
+        "port": 0
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 3,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 1,
+        "port": 2
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "a": {
+        "component": 1,
+        "port": 2
+      },
+      "b": {
+        "component": 5,
+        "port": 2
+      }
+    },
+    {
+      "id": 13,
+      "a": {
+        "component": 6,
+        "port": 0
+      },
+      "b": {
+        "component": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "a": {
+        "component": 5,
+        "port": 1
+      },
+      "b": {
+        "component": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 15,
+      "a": {
+        "component": 7,
+        "port": 1
+      },
+      "b": {
+        "component": 8,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 16
+}

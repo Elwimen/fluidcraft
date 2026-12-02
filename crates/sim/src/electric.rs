@@ -23,6 +23,19 @@ const SWITCH_HYSTERESIS: f64 = 0.2e5;
 /// Analog comparator hysteresis below the threshold, V.
 const ANALOG_HYSTERESIS: f64 = 0.1;
 
+/// A two-point controller's (on, off) error thresholds: centred on W.
+fn two_point_band(hysteresis_v: f64) -> (f64, f64) {
+    let h = hysteresis_v.max(0.0) / 2.0;
+    (h, -h)
+}
+
+/// A three-point controller's (on, off) error thresholds for each contact: on at the dead
+/// band's edge, off `hysteresis_v` inside it.
+fn three_point_band(deadband_v: f64, hysteresis_v: f64) -> (f64, f64) {
+    let db = deadband_v.max(0.0);
+    (db, db - hysteresis_v.clamp(0.0, db))
+}
+
 enum Operation {
     Manual {
         latching: bool,
@@ -33,6 +46,15 @@ enum Operation {
     Analog {
         net: Option<usize>,
         threshold: f64,
+    },
+    /// Two- and three-point controllers: with e = sign·(W − X), operated once e rises above
+    /// `on` and released once it falls below `off` (`off` ≤ `on`: the hysteresis).
+    Band {
+        w: Option<usize>,
+        x: Option<usize>,
+        sign: f64,
+        on: f64,
+        off: f64,
     },
     /// Pressure (or, with `vacuum`, vacuum below atmosphere) above `threshold`, Pa.
     Pressure {
@@ -93,6 +115,8 @@ struct Counter {
 pub enum ElectricView {
     /// A contact: is it conducting.
     Contact { closed: bool },
+    /// A three-point controller's two contacts.
+    ThreePoint { raise: bool, lower: bool },
     /// A coil or lamp: is it energized.
     Load { energized: bool },
     /// A counter: its count and preset.
@@ -234,6 +258,48 @@ impl Electric {
                     latched: false,
                     actuated: false,
                 }),
+                ComponentKind::TwoPointController { hysteresis_v } => {
+                    let (on, off) = two_point_band(*hysteresis_v);
+                    e.contacts.push(Contact {
+                        id,
+                        nets,
+                        normally_closed: false,
+                        operation: Operation::Band {
+                            w: term(id, 2),
+                            x: term(id, 3),
+                            sign: 1.0,
+                            on,
+                            off,
+                        },
+                        pressed: false,
+                        latched: false,
+                        actuated: false,
+                    });
+                }
+                ComponentKind::ThreePointController {
+                    deadband_v,
+                    hysteresis_v,
+                } => {
+                    let (on, off) = three_point_band(*deadband_v, *hysteresis_v);
+                    // 13-14 raises (X below W), 23-24 lowers (X above W).
+                    for (contact_nets, sign) in [(nets, 1.0), ([term(id, 2), term(id, 3)], -1.0)] {
+                        e.contacts.push(Contact {
+                            id,
+                            nets: contact_nets,
+                            normally_closed: false,
+                            operation: Operation::Band {
+                                w: term(id, 4),
+                                x: term(id, 5),
+                                sign,
+                                on,
+                                off,
+                            },
+                            pressed: false,
+                            latched: false,
+                            actuated: false,
+                        });
+                    }
+                }
                 ComponentKind::RelayCoil {
                     on_delay_s,
                     off_delay_s,
@@ -301,6 +367,13 @@ impl Electric {
     }
 
     pub fn view(&self, id: ComponentId) -> Option<ElectricView> {
+        let mut own = self.contacts.iter().filter(|c| c.id == id);
+        if let (Some(a), Some(b)) = (own.next(), own.next()) {
+            return Some(ElectricView::ThreePoint {
+                raise: a.actuated != a.normally_closed,
+                lower: b.actuated != b.normally_closed,
+            });
+        }
         if let Some(c) = self.contacts.iter().find(|c| c.id == id) {
             return Some(ElectricView::Contact {
                 closed: c.actuated != c.normally_closed,
@@ -345,6 +418,28 @@ impl Electric {
                 for c in self.contacts.iter_mut().filter(|c| c.id == id) {
                     if let Operation::Analog { threshold, .. } = &mut c.operation {
                         *threshold = *threshold_v;
+                        found = true;
+                    }
+                }
+                found
+            }
+            ComponentKind::TwoPointController { .. }
+            | ComponentKind::ThreePointController { .. } => {
+                let (new_on, new_off) = match kind {
+                    ComponentKind::TwoPointController { hysteresis_v } => {
+                        two_point_band(*hysteresis_v)
+                    }
+                    ComponentKind::ThreePointController {
+                        deadband_v,
+                        hysteresis_v,
+                    } => three_point_band(*deadband_v, *hysteresis_v),
+                    _ => return false,
+                };
+                let mut found = false;
+                for c in self.contacts.iter_mut().filter(|c| c.id == id) {
+                    if let Operation::Band { on, off, .. } = &mut c.operation {
+                        *on = new_on;
+                        *off = new_off;
                         found = true;
                     }
                 }
@@ -414,6 +509,18 @@ impl Electric {
                     } else {
                         v > *threshold
                     }
+                }
+                Operation::Band {
+                    w,
+                    x,
+                    sign,
+                    on,
+                    off,
+                } => {
+                    let at =
+                        |n: &Option<usize>| n.and_then(|n| analog.get(n)).copied().unwrap_or(0.0);
+                    let e = sign * (at(w) - at(x));
+                    if c.actuated { e > *off } else { e > *on }
                 }
                 Operation::Pressure {
                     node,

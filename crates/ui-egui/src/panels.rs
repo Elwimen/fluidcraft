@@ -310,10 +310,10 @@ impl FluidApp {
                     if ui.button("Duplicate").clicked() {
                         self.duplicate_selection();
                     }
-                    if ui.button("⟳ Rotate").clicked() {
+                    if crate::widgets::icon_button(ui, "rotate", "Rotate").clicked() {
                         self.rotate_selection();
                     }
-                    if ui.button("🗑 Delete").clicked() {
+                    if crate::widgets::icon_button(ui, "delete", "Delete").clicked() {
                         self.delete_selection();
                     }
                 });
@@ -395,7 +395,9 @@ impl FluidApp {
                 // The button first, from the right; the field takes exactly the rest.
                 let (field, turn) = ui
                     .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let turn = ui.button("⟳").on_hover_text("Rotate 90° (R)").clicked();
+                        let turn = crate::widgets::icon_button(ui, "rotate", "")
+                            .on_hover_text("Rotate 90° (R)")
+                            .clicked();
                         let field = ui.add(
                             egui::TextEdit::singleline(&mut label).desired_width(f32::INFINITY),
                         );
@@ -468,7 +470,7 @@ impl FluidApp {
             self.editor.end_merge();
         }
         ui.add_space(8.0);
-        if ui.button("🗑 Delete component").clicked() {
+        if crate::widgets::icon_button(ui, "delete", "Delete component").clicked() {
             self.delete_selection();
         }
     }
@@ -591,6 +593,15 @@ impl FluidApp {
                             ui.label(if closed { "closed" } else { "open" });
                             ui.end_row();
                         }
+                        PartView::ThreePoint { raise, lower } => {
+                            ui.label(name);
+                            ui.label(match (raise, lower) {
+                                (true, _) => "raise",
+                                (false, true) => "lower",
+                                (false, false) => "hold",
+                            });
+                            ui.end_row();
+                        }
                         PartView::Energized { on } => {
                             ui.label(name);
                             ui.label(if on { "energized" } else { "off" });
@@ -680,23 +691,114 @@ fn hint(ui: &mut Ui, text: &str) {
 }
 
 /// Gains and output range of a PID controller; also used for live settings.
-fn controller_settings(
-    ui: &mut Ui,
-    kp: &mut f64,
-    ki: &mut f64,
-    kd: &mut f64,
-    out_min_v: &mut f64,
-    out_max_v: &mut f64,
-) -> bool {
+/// A PID controller's gains, setpoint weight, derivative filter and output range.
+fn controller_settings(ui: &mut Ui, kind: &mut ComponentKind) -> bool {
+    let ComponentKind::Controller {
+        kp,
+        ki,
+        kd,
+        out_min_v,
+        out_max_v,
+        setpoint_weight,
+        d_filter_s,
+    } = kind
+    else {
+        return false;
+    };
     let mut c = number(ui, "Kp", kp, 0.0..=1000.0, "");
     c |= number(ui, "Ki", ki, 0.0..=1000.0, " /s");
     c |= number(ui, "Kd", kd, 0.0..=100.0, " s");
+    c |= number(ui, "Setpoint weight b", setpoint_weight, 0.0..=1.0, "");
+    c |= number(ui, "Derivative filter", d_filter_s, 0.0..=10.0, " s");
     c |= number(ui, "Output min", out_min_v, -10.0..=10.0, " V");
     c |= number(ui, "Output max", out_max_v, -10.0..=10.0, " V");
     if *out_max_v < *out_min_v {
         *out_max_v = *out_min_v;
     }
     c
+}
+
+/// Settings of the two- and three-point controllers and the function blocks; `None` for
+/// other kinds. Shared by the properties and the live settings.
+fn signal_block_settings(ui: &mut Ui, kind: &mut ComponentKind) -> Option<bool> {
+    Some(match kind {
+        ComponentKind::TwoPointController { hysteresis_v } => {
+            number(ui, "Hysteresis", hysteresis_v, 0.0..=10.0, " V")
+        }
+        ComponentKind::ThreePointController {
+            deadband_v,
+            hysteresis_v,
+        } => {
+            let mut c = number(ui, "Dead band (±)", deadband_v, 0.0..=10.0, " V");
+            c |= number(ui, "Hysteresis", hysteresis_v, 0.0..=10.0, " V");
+            if *hysteresis_v > *deadband_v {
+                *hysteresis_v = *deadband_v;
+            }
+            c
+        }
+        ComponentKind::AnalogSum {
+            gain_a,
+            gain_b,
+            offset_v,
+        } => {
+            let mut c = number(ui, "Gain A", gain_a, -100.0..=100.0, "");
+            c |= number(ui, "Gain B", gain_b, -100.0..=100.0, "");
+            c |= number(ui, "Offset", offset_v, -10.0..=10.0, " V");
+            c
+        }
+        ComponentKind::AnalogScale {
+            gain,
+            offset_v,
+            min_v,
+            max_v,
+        } => {
+            let mut c = number(ui, "Gain", gain, -100.0..=100.0, "");
+            c |= number(ui, "Offset", offset_v, -10.0..=10.0, " V");
+            c |= number(ui, "Lower limit", min_v, -10.0..=10.0, " V");
+            c |= number(ui, "Upper limit", max_v, -10.0..=10.0, " V");
+            if *max_v < *min_v {
+                *max_v = *min_v;
+            }
+            c
+        }
+        ComponentKind::AnalogRateLimiter { rate_v_s } => {
+            number(ui, "Rate", rate_v_s, 0.001..=1000.0, " V/s")
+        }
+        ComponentKind::AnalogLag { time_s } => {
+            number(ui, "Time constant", time_s, 0.0..=3600.0, " s")
+        }
+        _ => return None,
+    })
+}
+
+/// What a two- or three-point controller or a function block does, for the properties.
+fn signal_block_hint(kind: &ComponentKind) -> Option<&'static str> {
+    Some(match kind {
+        ComponentKind::TwoPointController { .. } => {
+            "On/off control: contact 13-14 closes when X falls half the hysteresis below W \
+             and opens when X rises as far above it. Swap W and X to act on \"too high\"."
+        }
+        ComponentKind::ThreePointController { .. } => {
+            "Raise / hold / lower: 13-14 closes when X is more than the dead band below W, \
+             23-24 when it is that far above; each opens again the hysteresis inside the band. \
+             Wire them to the two solenoids of a 5/3 valve."
+        }
+        ComponentKind::AnalogSum { .. } => {
+            "Y = Gain A · A + Gain B · B + offset. A gain of −1 subtracts: feedforward, \
+             error signals, bias."
+        }
+        ComponentKind::AnalogScale { .. } => {
+            "Y = Gain · U + offset, held within the limits: scaling, inverting, clamping."
+        }
+        ComponentKind::AnalogRateLimiter { .. } => {
+            "Y follows U at most this many volts per second: a setpoint ramp for soft starts."
+        }
+        ComponentKind::AnalogLag { .. } => {
+            "First-order lag (PT1): Y reaches 63 % of a step in U after one time constant. \
+             Smooths a noisy signal or models a slow process."
+        }
+        _ => return None,
+    })
 }
 
 /// Cushioning and external force; also used for live settings.
@@ -900,6 +1002,9 @@ fn exhaust_editor(ui: &mut Ui, v: &mut ValveSpec, hydraulic: bool) -> bool {
 
 /// The settings that can change while the simulation runs. Returns true if any changed.
 fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
+    if let Some(changed) = signal_block_settings(ui, kind) {
+        return changed;
+    }
     match kind {
         ComponentKind::AirSupply {
             pressure_bar,
@@ -1056,13 +1161,14 @@ fn edit_live(ui: &mut Ui, kind: &mut ComponentKind, hydraulic: bool) -> bool {
             1.0..=100_000.0,
             " l/min",
         ),
-        ComponentKind::Controller {
-            kp,
-            ki,
-            kd,
-            out_min_v,
-            out_max_v,
-        } => controller_settings(ui, kp, ki, kd, out_min_v, out_max_v),
+        ComponentKind::Controller { .. } => controller_settings(ui, kind),
+        // Handled by signal_block_settings above.
+        ComponentKind::TwoPointController { .. }
+        | ComponentKind::ThreePointController { .. }
+        | ComponentKind::AnalogSum { .. }
+        | ComponentKind::AnalogScale { .. }
+        | ComponentKind::AnalogRateLimiter { .. }
+        | ComponentKind::AnalogLag { .. } => false,
         ComponentKind::AnalogComparator { threshold_v, .. } => {
             number(ui, "Switching voltage", threshold_v, -10.0..=10.0, " V")
         }
@@ -1190,6 +1296,12 @@ fn marks_list(ui: &mut Ui, marks: &mut Vec<Mark>, stroke_mm: f64, cx: &EditConte
 
 /// Parameter editor for one component kind. Returns true if anything changed.
 fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
+    if let Some(changed) = signal_block_settings(ui, kind) {
+        if let Some(text) = signal_block_hint(kind) {
+            hint(ui, text);
+        }
+        return changed;
+    }
     match kind {
         ComponentKind::AirSupply {
             pressure_bar,
@@ -1304,21 +1416,24 @@ fn edit_kind(ui: &mut Ui, kind: &mut ComponentKind, cx: &EditContext) -> bool {
             );
             c
         }
-        ComponentKind::Controller {
-            kp,
-            ki,
-            kd,
-            out_min_v,
-            out_max_v,
-        } => {
-            let c = controller_settings(ui, kp, ki, kd, out_min_v, out_max_v);
+        ComponentKind::Controller { .. } => {
+            let c = controller_settings(ui, kind);
             hint(
                 ui,
-                "Y = Kp·e + Ki·∫e dt + Kd·de/dt, with e = W − X, held within the output range. \
-                 Wire Y to a proportional valve's U to close the loop.",
+                "Y = Kp·(b·W − X) + Ki·∫e dt − Kd·dX/dt, with e = W − X, held within the \
+                 output range. The derivative acts on X through the filter, so a setpoint \
+                 step gives no kick; b below 1 softens the answer to setpoint steps. Wire Y \
+                 to a proportional valve's U to close the loop.",
             );
             c
         }
+        // Handled by signal_block_settings above.
+        ComponentKind::TwoPointController { .. }
+        | ComponentKind::ThreePointController { .. }
+        | ComponentKind::AnalogSum { .. }
+        | ComponentKind::AnalogScale { .. }
+        | ComponentKind::AnalogRateLimiter { .. }
+        | ComponentKind::AnalogLag { .. } => false,
         ComponentKind::AnalogComparator {
             normally_closed,
             threshold_v,

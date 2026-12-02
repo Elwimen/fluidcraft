@@ -296,10 +296,16 @@ struct Controller {
     kp: f64,
     ki: f64,
     kd: f64,
+    /// Setpoint weight b of the proportional term, and the derivative filter's time
+    /// constant (s).
+    b: f64,
+    tf: f64,
     min: f64,
     max: f64,
     integral: f64,
-    last_error: Option<f64>,
+    /// X at the last step, and the filtered derivative term's −dX/dt.
+    last_x: Option<f64>,
+    d_filtered: f64,
     out: f64,
     /// X and Y reach another terminal (autotune needs a loop to test).
     wired: bool,
@@ -308,6 +314,66 @@ struct Controller {
     /// How the last autotune ended, and whether the caller has taken it.
     outcome: Option<Autotune>,
     taken: bool,
+}
+
+/// What a function block computes.
+enum BlockKind {
+    Sum {
+        a: f64,
+        b: f64,
+        offset: f64,
+    },
+    Scale {
+        gain: f64,
+        offset: f64,
+        min: f64,
+        max: f64,
+    },
+    Rate {
+        rate: f64,
+    },
+    Lag {
+        time: f64,
+    },
+}
+
+impl BlockKind {
+    fn of(kind: &ComponentKind) -> Option<Self> {
+        Some(match kind {
+            ComponentKind::AnalogSum {
+                gain_a,
+                gain_b,
+                offset_v,
+            } => BlockKind::Sum {
+                a: *gain_a,
+                b: *gain_b,
+                offset: *offset_v,
+            },
+            ComponentKind::AnalogScale {
+                gain,
+                offset_v,
+                min_v,
+                max_v,
+            } => BlockKind::Scale {
+                gain: *gain,
+                offset: *offset_v,
+                min: *min_v,
+                max: max_v.max(*min_v),
+            },
+            ComponentKind::AnalogRateLimiter { rate_v_s } => BlockKind::Rate { rate: *rate_v_s },
+            ComponentKind::AnalogLag { time_s } => BlockKind::Lag { time: *time_s },
+            _ => return None,
+        })
+    }
+}
+
+/// A function block: inputs (A, B or U) to Y.
+struct Block {
+    id: ComponentId,
+    inputs: [Option<usize>; 2],
+    y: Option<usize>,
+    kind: BlockKind,
+    out: f64,
 }
 
 /// What a consumer does with its input voltage.
@@ -330,13 +396,14 @@ pub(crate) struct Analog {
     /// Per net (the electrical numbering): its voltage.
     values: Vec<f64>,
     drivers: Vec<Driver>,
+    blocks: Vec<Block>,
     controllers: Vec<Controller>,
     consumers: Vec<Consumer>,
 }
 
 impl Analog {
     pub fn is_empty(&self) -> bool {
-        self.drivers.is_empty() && self.controllers.is_empty()
+        self.drivers.is_empty() && self.blocks.is_empty() && self.controllers.is_empty()
     }
 
     /// Build from the circuit. `net_of` maps a terminal to its net, `node_of` an air port to
@@ -419,6 +486,21 @@ impl Analog {
                 _ => {}
             }
         }
+        for c in components {
+            if let Some(kind) = BlockKind::of(&c.kind) {
+                let (inputs, y) = match kind {
+                    BlockKind::Sum { .. } => ([term(c.id, 0), term(c.id, 1)], term(c.id, 2)),
+                    _ => ([term(c.id, 0), None], term(c.id, 1)),
+                };
+                a.blocks.push(Block {
+                    id: c.id,
+                    inputs,
+                    y,
+                    kind,
+                    out: 0.0,
+                });
+            }
+        }
         // Terminals per net: a net with one terminal is an unwired port.
         let mut terminals = vec![0usize; nets];
         for n in net_of.values() {
@@ -434,6 +516,8 @@ impl Analog {
                 kd,
                 out_min_v,
                 out_max_v,
+                setpoint_weight,
+                d_filter_s,
             } = &c.kind
             {
                 a.controllers.push(Controller {
@@ -444,10 +528,13 @@ impl Analog {
                     kp: *kp,
                     ki: *ki,
                     kd: *kd,
+                    b: *setpoint_weight,
+                    tf: *d_filter_s,
                     min: *out_min_v,
                     max: out_max_v.max(*out_min_v),
                     integral: 0.0,
-                    last_error: None,
+                    last_x: None,
+                    d_filtered: 0.0,
                     out: 0.0,
                     wired: wired(term(c.id, 1)) && wired(term(c.id, 2)),
                     relay: None,
@@ -461,6 +548,7 @@ impl Analog {
             .drivers
             .iter()
             .filter_map(|d| d.out)
+            .chain(a.blocks.iter().filter_map(|b| b.y))
             .chain(a.controllers.iter().filter_map(|c| c.y))
             .collect();
         for c in components {
@@ -515,9 +603,41 @@ impl Analog {
                 *slot = d.volts;
             }
         }
+        // Blocks, then controllers, in circuit order: a value one of them has not computed
+        // yet this step is last step's (10 µs old), so feedback through blocks needs no
+        // ordering and an algebraic loop cannot hang.
+        for b in &mut self.blocks {
+            let at = |n: Option<usize>| n.and_then(|n| self.values.get(n)).copied().unwrap_or(0.0);
+            let (u, v) = (at(b.inputs[0]), at(b.inputs[1]));
+            let out = match b.kind {
+                BlockKind::Sum { a, b: kb, offset } => a * u + kb * v + offset,
+                BlockKind::Scale {
+                    gain,
+                    offset,
+                    min,
+                    max,
+                } => (gain * u + offset).clamp(min, max),
+                BlockKind::Rate { rate } => {
+                    let most = rate.max(0.0) * dt;
+                    b.out + (u - b.out).clamp(-most, most)
+                }
+                BlockKind::Lag { time } => {
+                    if time > 0.0 {
+                        b.out + (u - b.out) * (1.0 - (-dt / time).exp())
+                    } else {
+                        u
+                    }
+                }
+            };
+            b.out = clamp_volts(out);
+            if let Some(slot) = b.y.and_then(|n| self.values.get_mut(n)) {
+                *slot = b.out;
+            }
+        }
         for c in &mut self.controllers {
             let at = |n: Option<usize>| n.and_then(|n| self.values.get(n)).copied().unwrap_or(0.0);
-            let e = at(c.w) - at(c.x);
+            let (w, x) = (at(c.w), at(c.x));
+            let e = w - x;
             if let Some(relay) = &mut c.relay {
                 let ended = relay.step(dt, e, at(c.x));
                 c.out = clamp_volts(relay.output().clamp(c.min, c.max));
@@ -530,11 +650,12 @@ impl Analog {
                     }
                     // Bumpless back to PID: the integral starts where the relay's mean was.
                     c.integral = if c.ki > 0.0 {
-                        ((bias - c.kp * e) / c.ki).clamp(-1.0e4, 1.0e4)
+                        ((bias - c.kp * (c.b * w - x)) / c.ki).clamp(-1.0e4, 1.0e4)
                     } else {
                         0.0
                     };
-                    c.last_error = Some(e);
+                    c.last_x = Some(x);
+                    c.d_filtered = 0.0;
                     c.relay = None;
                     c.outcome = Some(end);
                     c.taken = false;
@@ -544,9 +665,12 @@ impl Analog {
                 }
                 continue;
             }
-            let derivative = c.last_error.map_or(0.0, |last| (e - last) / dt.max(1e-9));
-            c.last_error = Some(e);
-            let unclamped = c.kp * e + c.ki * c.integral + c.kd * derivative;
+            // Derivative on the measurement, through a first-order filter.
+            let raw = c.last_x.map_or(0.0, |last| -(x - last) / dt.max(1e-9));
+            c.last_x = Some(x);
+            let alpha = if c.tf > 0.0 { dt / (c.tf + dt) } else { 1.0 };
+            c.d_filtered += (raw - c.d_filtered) * alpha;
+            let unclamped = c.kp * (c.b * w - x) + c.ki * c.integral + c.kd * c.d_filtered;
             let out = unclamped.clamp(c.min, c.max);
             // Anti-windup: integrate only while the output is not pushing against a limit
             // in the same direction as the error.
@@ -589,7 +713,8 @@ impl Analog {
             } else {
                 0.0
             };
-            c.last_error = None;
+            c.last_x = None;
+            c.d_filtered = 0.0;
         }
     }
 
@@ -636,6 +761,7 @@ impl Analog {
             .iter()
             .find(|d| d.id == id)
             .map(|d| d.volts)
+            .or_else(|| self.blocks.iter().find(|b| b.id == id).map(|b| b.out))
             .or_else(|| self.controllers.iter().find(|c| c.id == id).map(|c| c.out))
     }
 
@@ -657,6 +783,15 @@ impl Analog {
             }
             return true;
         }
+        if let Some(b) = self.blocks.iter_mut().find(|b| b.id == id) {
+            return match BlockKind::of(kind) {
+                Some(k) if std::mem::discriminant(&k) == std::mem::discriminant(&b.kind) => {
+                    b.kind = k;
+                    true
+                }
+                _ => false,
+            };
+        }
         if let (
             Some(c),
             ComponentKind::Controller {
@@ -665,12 +800,16 @@ impl Analog {
                 kd,
                 out_min_v,
                 out_max_v,
+                setpoint_weight,
+                d_filter_s,
             },
         ) = (self.controllers.iter_mut().find(|c| c.id == id), kind)
         {
             c.kp = *kp;
             c.ki = *ki;
             c.kd = *kd;
+            c.b = *setpoint_weight;
+            c.tf = *d_filter_s;
             c.min = *out_min_v;
             c.max = out_max_v.max(*out_min_v);
             return true;

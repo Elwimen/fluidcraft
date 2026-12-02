@@ -1,0 +1,150 @@
+{
+  "format": 2,
+  "title": "Hydraulic cylinder with a 4/3 tandem-centre valve",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 40.0,
+        "rod_mm": 22.0,
+        "stroke_mm": 200.0,
+        "load_kg": 20.0,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 330.0,
+        "y": 60.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W43",
+        "normally_open": false,
+        "centre": "Tandem",
+        "left": [
+          {
+            "type": "Lever"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "right": [
+          {
+            "type": "Lever"
+          },
+          {
+            "type": "Spring"
+          }
+        ],
+        "detent": false,
+        "exhausts": [],
+        "flow_l_min": 40.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 300.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "PowerUnit",
+        "flow_l_min": 10.0,
+        "max_bar": 60.0
+      },
+      "pos": {
+        "x": 310.0,
+        "y": 330.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "PressureGauge"
+      },
+      "pos": {
+        "x": 200.0,
+        "y": 250.0
+      },
+      "rotation": 0,
+      "label": "G1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 5,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "a": {
+        "component": 2,
+        "port": 2
+      },
+      "b": {
+        "component": 3,
+        "port": 1
+      }
+    },
+    {
+      "id": 7,
+      "a": {
+        "component": 2,
+        "port": 3
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    },
+    {
+      "id": 9,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    }
+  ],
+  "medium": "Hydraulic",
+  "next_id": 10
+}

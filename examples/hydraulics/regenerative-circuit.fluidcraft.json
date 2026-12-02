@@ -1,0 +1,117 @@
+{
+  "format": 2,
+  "title": "Regenerative circuit: fast extension",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "DoubleActingCylinder",
+        "bore_mm": 40.0,
+        "rod_mm": 22.0,
+        "stroke_mm": 400.0,
+        "load_kg": 20.0,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "through_rod": false,
+        "rodless": false
+      },
+      "pos": {
+        "x": 330.0,
+        "y": 60.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "Valve",
+        "ways": "W32",
+        "normally_open": false,
+        "centre": "Closed",
+        "left": [
+          {
+            "type": "Lever"
+          }
+        ],
+        "right": [],
+        "detent": true,
+        "exhausts": [],
+        "flow_l_min": 20.0,
+        "pilot_bar": 1.8
+      },
+      "pos": {
+        "x": 290.0,
+        "y": 200.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "PowerUnit",
+        "flow_l_min": 10.0,
+        "max_bar": 100.0
+      },
+      "pos": {
+        "x": 310.0,
+        "y": 330.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 4,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "a": {
+        "component": 2,
+        "port": 2
+      },
+      "b": {
+        "component": 3,
+        "port": 1
+      }
+    },
+    {
+      "id": 6,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 1,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "a": {
+        "component": 3,
+        "port": 0
+      },
+      "b": {
+        "component": 1,
+        "port": 1
+      }
+    }
+  ],
+  "medium": "Hydraulic",
+  "next_id": 8
+}

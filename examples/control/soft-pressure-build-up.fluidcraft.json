@@ -1,0 +1,154 @@
+{
+  "format": 2,
+  "title": "Soft pressure build-up with a lag (PT1) and a proportional regulator",
+  "components": [
+    {
+      "id": 1,
+      "kind": {
+        "type": "AirSupply",
+        "pressure_bar": 8.0,
+        "flow_l_min": 1000.0
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 330.0
+      },
+      "rotation": 0,
+      "label": "P1"
+    },
+    {
+      "id": 2,
+      "kind": {
+        "type": "ProportionalRegulator",
+        "command_v": 0.0
+      },
+      "pos": {
+        "x": 420.0,
+        "y": 230.0
+      },
+      "rotation": 0,
+      "label": "V1"
+    },
+    {
+      "id": 3,
+      "kind": {
+        "type": "SingleActingCylinder",
+        "bore_mm": 20.0,
+        "rod_mm": 8.0,
+        "stroke_mm": 20.0,
+        "load_kg": 0.5,
+        "spring_n": 15.0,
+        "marks": [],
+        "options": {
+          "cushion_mm": 0.0,
+          "cushion_pct": 10.0,
+          "force_n": 0.0
+        },
+        "spring_extends": false
+      },
+      "pos": {
+        "x": 440.0,
+        "y": 80.0
+      },
+      "rotation": 0,
+      "label": "A1"
+    },
+    {
+      "id": 4,
+      "kind": {
+        "type": "PressureGauge"
+      },
+      "pos": {
+        "x": 540.0,
+        "y": 170.0
+      },
+      "rotation": 0,
+      "label": "G1"
+    },
+    {
+      "id": 8,
+      "kind": {
+        "type": "AnalogSetpoint",
+        "volts": 5.0
+      },
+      "pos": {
+        "x": 160.0,
+        "y": 230.0
+      },
+      "rotation": 0,
+      "label": "W1"
+    },
+    {
+      "id": 9,
+      "kind": {
+        "type": "AnalogLag",
+        "time_s": 1.0
+      },
+      "pos": {
+        "x": 280.0,
+        "y": 230.0
+      },
+      "rotation": 0,
+      "label": "N1"
+    }
+  ],
+  "lines": [
+    {
+      "id": 5,
+      "a": {
+        "component": 1,
+        "port": 0
+      },
+      "b": {
+        "component": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "a": {
+        "component": 2,
+        "port": 1
+      },
+      "b": {
+        "component": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "a": {
+        "component": 8,
+        "port": 0
+      },
+      "b": {
+        "component": 9,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "a": {
+        "component": 9,
+        "port": 1
+      },
+      "b": {
+        "component": 2,
+        "port": 2
+      }
+    }
+  ],
+  "medium": "Pneumatic",
+  "next_id": 12
+}

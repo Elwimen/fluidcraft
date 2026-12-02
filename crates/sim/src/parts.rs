@@ -1159,12 +1159,18 @@ impl Part {
             | ComponentKind::CounterCoil { .. }
             | ComponentKind::SolenoidCoil
             | ComponentKind::Lamp
-            | ComponentKind::AnalogComparator { .. } => Part::Static,
+            | ComponentKind::AnalogComparator { .. }
+            | ComponentKind::TwoPointController { .. }
+            | ComponentKind::ThreePointController { .. } => Part::Static,
             // The analog signals are solved separately (crate::analog).
             ComponentKind::AnalogSetpoint { .. }
             | ComponentKind::AnalogPressureSensor { .. }
             | ComponentKind::AnalogPositionSensor { .. }
-            | ComponentKind::Controller { .. } => Part::Static,
+            | ComponentKind::Controller { .. }
+            | ComponentKind::AnalogSum { .. }
+            | ComponentKind::AnalogScale { .. }
+            | ComponentKind::AnalogRateLimiter { .. }
+            | ComponentKind::AnalogLag { .. } => Part::Static,
         }
     }
 

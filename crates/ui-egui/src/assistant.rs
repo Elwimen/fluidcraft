@@ -346,18 +346,18 @@ impl FluidApp {
         if !(self.assistant.open && self.assistant.detached) {
             return;
         }
-        let id = egui::ViewportId::from_hash_of("fluidcraft_assistant");
-        let builder = egui::ViewportBuilder::default()
-            .with_title("FluidCraft Assistant")
-            .with_inner_size([420.0, 640.0])
-            .with_min_inner_size([300.0, 360.0]);
-        ctx.show_viewport_immediate(id, builder, |ctx, _class| {
-            if ctx.input(|i| i.viewport().close_requested()) {
-                // Closing the window docks the Assistant again.
-                self.assistant.detached = false;
-            }
-            egui::CentralPanel::default().show(ctx, |ui| self.assistant_panel(ui));
-        });
+        // With the main window's decoration (crate::tool_window).
+        const WINDOW: crate::tool_window::ToolWindow = crate::tool_window::ToolWindow {
+            key: "fluidcraft_assistant",
+            title: "Assistant",
+            size: [420.0, 640.0],
+            min_size: [300.0, 360.0],
+        };
+        let integrated = self.integrated_titlebar;
+        if !WINDOW.show(ctx, integrated, |ui| self.assistant_panel(ui)) {
+            // Closing the window docks the Assistant again.
+            self.assistant.detached = false;
+        }
     }
 
     /// The Assistant's contents (side panel or window).

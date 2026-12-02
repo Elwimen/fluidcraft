@@ -2019,6 +2019,8 @@ fn position_loop(kp: f64, ki: f64) -> (Simulation, Bench, ComponentId, Component
         ki,
         kd: 0.0,
         out_min_v: -10.0,
+        setpoint_weight: 1.0,
+        d_filter_s: 0.0,
         out_max_v: 10.0,
     });
     b.connect(s, 0, valve, 0);
@@ -2242,6 +2244,8 @@ fn relay_autotune_reports_a_loop_that_does_not_respond() {
         ki: 0.0,
         kd: 0.0,
         out_min_v: 0.0,
+        setpoint_weight: 1.0,
+        d_filter_s: 0.0,
         out_max_v: 10.0,
     });
     let cmp = b.add(ComponentKind::AnalogComparator {
@@ -2256,6 +2260,8 @@ fn relay_autotune_reports_a_loop_that_does_not_respond() {
         ki: 0.0,
         kd: 0.0,
         out_min_v: 0.0,
+        setpoint_weight: 1.0,
+        d_filter_s: 0.0,
         out_max_v: 10.0,
     });
     let mut sim = b.sim();
@@ -2288,4 +2294,308 @@ fn tuning_rules_follow_their_tables() {
             "clamped to valid gains"
         );
     }
+}
+
+fn volts(sim: &Simulation, id: ComponentId) -> f64 {
+    match sim.view(id) {
+        PartView::Signal { volts } => volts,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn two_point_controller_switches_with_hysteresis() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let ctl = b.add(ComponentKind::TwoPointController { hysteresis_v: 0.5 });
+    let lamp = b.add(ComponentKind::Lamp);
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 5.0 });
+    let x = b.add(ComponentKind::AnalogSetpoint { volts: 4.9 });
+    b.connect(plus, 0, ctl, 0);
+    b.connect(ctl, 1, lamp, 0);
+    b.connect(lamp, 1, zero, 0);
+    b.connect(w, 0, ctl, 2);
+    b.connect(x, 0, ctl, 3);
+    let mut sim = b.sim();
+    let at = |sim: &mut Simulation, v: f64| {
+        assert!(sim.retune(x, &ComponentKind::AnalogSetpoint { volts: v }));
+        run(sim, 0.01);
+        energized(sim, lamp)
+    };
+    assert!(!at(&mut sim, 4.9), "inside the band: stays off");
+    assert!(at(&mut sim, 4.7), "0.3 V low: on");
+    assert!(at(&mut sim, 5.1), "inside the band: stays on");
+    assert!(!at(&mut sim, 5.3), "0.3 V high: off");
+    // Live: a wider band.
+    assert!(sim.retune(
+        ctl,
+        &ComponentKind::TwoPointController { hysteresis_v: 1.0 }
+    ));
+    assert!(!at(&mut sim, 4.7), "0.3 V low is inside the wider band");
+}
+
+#[test]
+fn three_point_controller_raises_holds_and_lowers() {
+    let mut b = Bench::new();
+    let plus = b.add(ComponentKind::ElectricSupply);
+    let zero = b.add(ComponentKind::ElectricGround);
+    let ctl = b.add(ComponentKind::ThreePointController {
+        deadband_v: 0.3,
+        hysteresis_v: 0.1,
+    });
+    let raise = b.add(ComponentKind::Lamp);
+    let lower = b.add(ComponentKind::Lamp);
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 5.0 });
+    let x = b.add(ComponentKind::AnalogSetpoint { volts: 5.0 });
+    b.connect(plus, 0, ctl, 0);
+    b.connect(ctl, 1, raise, 0);
+    b.connect(raise, 1, zero, 0);
+    b.connect(plus, 0, ctl, 2);
+    b.connect(ctl, 3, lower, 0);
+    b.connect(lower, 1, zero, 0);
+    b.connect(w, 0, ctl, 4);
+    b.connect(x, 0, ctl, 5);
+    let mut sim = b.sim();
+    let at = |sim: &mut Simulation, v: f64| {
+        assert!(sim.retune(x, &ComponentKind::AnalogSetpoint { volts: v }));
+        run(sim, 0.01);
+        (energized(sim, raise), energized(sim, lower))
+    };
+    assert_eq!(at(&mut sim, 5.0), (false, false), "on target: hold");
+    assert_eq!(at(&mut sim, 4.6), (true, false), "0.4 V low: raise");
+    assert_eq!(
+        at(&mut sim, 4.75),
+        (true, false),
+        "still outside the hysteresis"
+    );
+    assert_eq!(at(&mut sim, 4.85), (false, false), "inside: hold");
+    assert_eq!(at(&mut sim, 5.4), (false, true), "0.4 V high: lower");
+    assert_eq!(at(&mut sim, 5.0), (false, false));
+}
+
+#[test]
+fn function_blocks_sum_scale_ramp_and_lag() {
+    let mut b = Bench::new();
+    let a = b.add(ComponentKind::AnalogSetpoint { volts: 2.0 });
+    let bb = b.add(ComponentKind::AnalogSetpoint { volts: 1.0 });
+    let sum = b.add(ComponentKind::AnalogSum {
+        gain_a: 1.0,
+        gain_b: -1.0,
+        offset_v: 0.5,
+    });
+    let scale = b.add(ComponentKind::AnalogScale {
+        gain: 4.0,
+        offset_v: 0.0,
+        min_v: -10.0,
+        max_v: 5.0,
+    });
+    let ramp = b.add(ComponentKind::AnalogRateLimiter { rate_v_s: 2.0 });
+    let lag = b.add(ComponentKind::AnalogLag { time_s: 0.5 });
+    b.connect(a, 0, sum, 0);
+    b.connect(bb, 0, sum, 1);
+    b.connect(sum, 2, scale, 0);
+    b.connect(scale, 1, ramp, 0);
+    b.connect(sum, 2, lag, 0);
+    let mut sim = b.sim();
+    run(&mut sim, 0.5);
+    assert!((volts(&sim, sum) - 1.5).abs() < 1e-9, "2 - 1 + 0.5");
+    assert!(
+        (volts(&sim, scale) - 5.0).abs() < 1e-9,
+        "4 x 1.5 = 6, limited to 5"
+    );
+    let lagged = volts(&sim, lag);
+    let expect = 1.5 * (1.0 - (-1.0f64).exp());
+    assert!(
+        (lagged - expect).abs() < 0.01,
+        "one time constant: {lagged:.3}"
+    );
+    assert!((volts(&sim, ramp) - 1.0).abs() < 0.01, "2 V/s for 0.5 s");
+    run(&mut sim, 2.0);
+    assert!((volts(&sim, ramp) - 5.0).abs() < 1e-6, "reached its input");
+    assert!(sim.retune(
+        scale,
+        &ComponentKind::AnalogScale {
+            gain: 2.0,
+            offset_v: 0.0,
+            min_v: -10.0,
+            max_v: 10.0,
+        }
+    ));
+    run(&mut sim, 0.01);
+    assert!((volts(&sim, scale) - 3.0).abs() < 1e-9, "live gain");
+    assert!(
+        !sim.retune(scale, &ComponentKind::AnalogLag { time_s: 1.0 }),
+        "kind stays"
+    );
+}
+
+#[test]
+fn pid_derivative_ignores_setpoint_steps_and_weights_the_setpoint() {
+    let mut b = Bench::new();
+    let w = b.add(ComponentKind::AnalogSetpoint { volts: 0.0 });
+    let x = b.add(ComponentKind::AnalogSetpoint { volts: 0.0 });
+    let pid = b.add(ComponentKind::Controller {
+        kp: 0.0,
+        ki: 0.0,
+        kd: 1.0,
+        out_min_v: -10.0,
+        out_max_v: 10.0,
+        setpoint_weight: 1.0,
+        d_filter_s: 0.0,
+    });
+    let pw = b.add(ComponentKind::Controller {
+        kp: 1.0,
+        ki: 0.0,
+        kd: 0.0,
+        out_min_v: -10.0,
+        out_max_v: 10.0,
+        setpoint_weight: 0.5,
+        d_filter_s: 0.0,
+    });
+    let lamp_in = b.add(ComponentKind::AnalogComparator {
+        normally_closed: false,
+        threshold_v: 0.0,
+    });
+    b.connect(w, 0, pid, 0);
+    b.connect(x, 0, pid, 1);
+    b.connect(pid, 2, lamp_in, 2);
+    b.connect(w, 0, pw, 0);
+    b.connect(x, 0, pw, 1);
+    let mut sim = b.sim();
+    run(&mut sim, 0.01);
+    assert!(sim.retune(w, &ComponentKind::AnalogSetpoint { volts: 4.0 }));
+    sim.advance(crate::DT);
+    assert_eq!(volts(&sim, pid), 0.0, "no derivative kick from W");
+    assert!(
+        (volts(&sim, pw) - 2.0).abs() < 1e-9,
+        "Kp (b W - X) = 0.5 x 4"
+    );
+    // A measurement step does move the derivative term (against it).
+    assert!(sim.retune(x, &ComponentKind::AnalogSetpoint { volts: 1.0 }));
+    sim.advance(crate::DT);
+    assert!(volts(&sim, pid) < -1.0, "{}", volts(&sim, pid));
+}
+
+fn example(name: &str) -> fluidcraft_model::Document {
+    fluidcraft_model::examples::all()
+        .into_iter()
+        .find(|(n, _)| n.starts_with(name))
+        .map(|(_, d)| d)
+        .expect("the example")
+}
+
+#[test]
+fn two_point_example_keeps_the_reservoir_between_its_limits() {
+    let doc = example("Two-point pressure");
+    let sensor = doc
+        .components
+        .iter()
+        .find(|c| matches!(c.kind, ComponentKind::AnalogPressureSensor { .. }))
+        .map(|c| c.id)
+        .expect("sensor");
+    let mut sim = Simulation::new(&doc);
+    run(&mut sim, 8.0);
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for _ in 0..1200 {
+        run(&mut sim, 0.01);
+        let v = volts(&sim, sensor);
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    assert!(lo > 3.2 && lo < 3.8, "refills near 3.5 bar: {lo:.2}");
+    assert!(hi > 4.2 && hi < 4.9, "stops near 4.5 bar: {hi:.2}");
+}
+
+#[test]
+fn three_point_example_follows_the_ramp_and_holds_in_the_dead_band() {
+    let doc = example("Three-point position");
+    let cyl = doc
+        .components
+        .iter()
+        .find(|c| c.label == "A1")
+        .map(|c| c.id)
+        .expect("A1");
+    let ctl = doc
+        .components
+        .iter()
+        .find(|c| matches!(c.kind, ComponentKind::ThreePointController { .. }))
+        .map(|c| c.id)
+        .expect("controller");
+    let mut sim = Simulation::new(&doc);
+    run(&mut sim, 1.0);
+    let early = position(&sim, cyl);
+    assert!(early < 0.3, "the ramp holds it back: {early:.3}");
+    run(&mut sim, 5.0);
+    let at = position(&sim, cyl);
+    assert!((at - 0.5).abs() < 0.05, "{at:.3}");
+    assert!(
+        matches!(
+            sim.view(ctl),
+            PartView::ThreePoint {
+                raise: false,
+                lower: false
+            }
+        ),
+        "holding: {:?}",
+        sim.view(ctl)
+    );
+}
+
+fn find_kind(doc: &fluidcraft_model::Document, f: fn(&ComponentKind) -> bool) -> ComponentId {
+    doc.components
+        .iter()
+        .find(|c| f(&c.kind))
+        .map(|c| c.id)
+        .expect("component")
+}
+
+#[test]
+fn accumulator_charging_example_cycles_between_its_limits() {
+    let doc = example("Accumulator charging");
+    let sensor = find_kind(&doc, |k| {
+        matches!(k, ComponentKind::AnalogPressureSensor { .. })
+    });
+    let mut sim = Simulation::new(&doc);
+    run(&mut sim, 10.0);
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for _ in 0..1000 {
+        run(&mut sim, 0.01);
+        let v = volts(&sim, sensor);
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    assert!(lo > 3.5 && lo < 4.5, "recharges near 40 bar: {lo:.2}");
+    assert!(hi > 5.5 && hi < 6.6, "unloads near 60 bar: {hi:.2}");
+}
+
+#[test]
+fn pid_ramp_example_follows_the_ramp_and_settles() {
+    let doc = example("PID with setpoint ramp");
+    let cyl = find_kind(&doc, |k| {
+        matches!(k, ComponentKind::DoubleActingCylinder { .. })
+    });
+    let mut sim = Simulation::new(&doc);
+    run(&mut sim, 3.0);
+    let mid = position(&sim, cyl);
+    assert!((mid - 0.3).abs() < 0.08, "on the ramp at 3 s: {mid:.3}");
+    run(&mut sim, 9.0);
+    let end = position(&sim, cyl);
+    assert!((end - 0.8).abs() < 0.04, "settled: {end:.3}");
+}
+
+#[test]
+fn soft_pressure_example_rises_like_a_first_order_lag() {
+    let doc = example("Soft pressure build-up");
+    let gauge = find_kind(&doc, |k| matches!(k, ComponentKind::PressureGauge));
+    let mut sim = Simulation::new(&doc);
+    run(&mut sim, 0.5);
+    let early = super::tests::gauge(&sim, gauge);
+    run(&mut sim, 5.5);
+    let end = super::tests::gauge(&sim, gauge);
+    assert!(
+        (end - 5.0).abs() < 0.4,
+        "reaches the setpoint: {end:.2} bar"
+    );
+    assert!(early < 0.6 * end, "no jolt: {early:.2} bar after 0.5 s");
 }
