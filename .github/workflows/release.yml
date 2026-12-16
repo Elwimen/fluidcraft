@@ -1,10 +1,12 @@
-# Windows x64 release build: FluidCraft-<version>-windows-x86_64.zip (+ .sha256) with the
-# desktop app, the command line tool, README and licences. The Linux AppImage is still built
-# locally (make appimage-compat) and attached to the release by hand.
+# Release builds of the desktop app and the command line tool, in parallel jobs:
+# - Windows x64: FluidCraft-<version>-windows-x86_64.zip (+ .sha256) with README and licences.
+# - Linux x86_64: FluidCraft-<version>-x86_64.AppImage (+ .sha256), packaging/linux/appimage.sh
+#   on Ubuntu 22.04, so it runs on distributions with glibc 2.35 or newer (as the local
+#   `make appimage-compat` build does).
 #
 # Runs on a version tag (v*), and by hand (Actions > Release > Run workflow, or
-# `gh workflow run release.yml --ref <branch or tag>`). On a tag, the zip goes to that tag's
-# GitHub release: added to it if the release already exists, else a release is created.
+# `gh workflow run release.yml --ref <branch or tag>`). On a tag, both packages go to that
+# tag's GitHub release: added to it if it already exists, else a release is created.
 # Actions are pinned to commits (tag in the comment).
 name: Release
 
@@ -73,10 +75,54 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  linux:
+    name: Linux x86_64 AppImage
+    # The oldest supported image: the AppImage needs the build host's glibc (2.35) or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libdbus-1-dev librsvg2-bin
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-release
+      - name: Build and package
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
+        run: |
+          set -eu
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $VERSION"
+            exit 1
+          fi
+          sh packaging/linux/appimage.sh
+          echo "NAME=FluidCraft-$VERSION-x86_64" >> "$GITHUB_ENV"
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/${{ env.NAME }}.AppImage
+            dist/${{ env.NAME }}.AppImage.sha256
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
   release:
     name: Attach to the GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -96,5 +142,5 @@ jobs:
           else
             gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "FluidCraft ${TAG#v}" \
-              --notes "FluidCraft ${TAG#v}. Windows x64: unzip and run fluidcraft.exe."
+              --notes "FluidCraft ${TAG#v}. Windows x64: unzip and run fluidcraft.exe. Linux x86_64: AppImage (glibc 2.35+, e.g. Ubuntu 22.04 and newer). Check downloads with the .sha256 files."
           fi
