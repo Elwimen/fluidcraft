@@ -77,3 +77,11 @@ symbol artwork, text or library data. Note in the commit when a fact came from t
 | Window chrome (UI kit), title bar, glyphs | `crates/ui-egui/src/{chrome,glyphs}.rs` |
 | Live window control (loopback, token) | `crates/agent/src/live.rs`, `apps/fluidcraft/src/control.rs` |
 | In-app Assistant: ACP client, panel, gate | `crates/agent/src/{acp,assistant}.rs`, `crates/ui-egui/src/assistant.rs` |
+
+
+## Shared builds (all *Craft projects under ~/code)
+Every cargo build under `~/code` goes through a shared compiler cache (sccache), and the
+*Craft projects share one disk: read `~/code/CRAFT-SHARED-BUILD.md` before building or
+cleaning. Build from inside this repository (cargo finds `~/code/.cargo/config.toml` from the
+working directory), keep `CARGO_INCREMENTAL=0`, clean only this project's `target`, and check
+`df -h /home` before long builds.
