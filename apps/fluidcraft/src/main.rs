@@ -1,6 +1,8 @@
 //! FluidCraft desktop app: an eframe window around `fluidcraft-ui-egui`, plus native file
 //! dialogs. `fluidcraft [--allow-agents] [circuit.fluidcraft.json]` opens a circuit at startup;
 //! `--allow-agents` lets agents control the window (View › Allow agent control).
+// No console window behind the app in Windows release builds.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
